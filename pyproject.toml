@@ -1,0 +1,29 @@
+[project]
+name = "codeanalyser-mcp"
+version = "0.1.0"
+description = "MCP server that extracts deterministic facts about Python code so a host LLM can teach it"
+readme = "README.md"
+authors = [
+    { name = "Premnathan", email = "premnath.4518@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "mcp[cli]>=2.1.1",
+    "pydantic>=2.13.5",
+]
+
+[project.scripts]
+codeanalyser-mcp = "server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.3,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "server"
+module-root = "src"

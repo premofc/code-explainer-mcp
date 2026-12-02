@@ -818,3 +818,87 @@ class GeneratedTestResult(BaseModel):
     test_code: str
     mocked_targets: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# resolve_symbol_semantically (jedi)
+# ---------------------------------------------------------------------------
+
+
+class SemanticDefinition(BaseModel):
+    """One resolved definition or inferred type from Jedi."""
+
+    name: str
+    full_name: str | None = None
+    type: str
+    module_name: str | None = None
+    file: str | None = None
+    line: int | None = None
+    docstring: str | None = None
+
+
+class SemanticResolution(BaseModel):
+    """Compiler-grade semantic resolution of a symbol at a specific line/column."""
+
+    file: str
+    line: int
+    column: int
+    symbol_text: str
+    inferred_types: list[str] = Field(default_factory=list)
+    definitions: list[SemanticDefinition] = Field(default_factory=list)
+    references_count: int = 0
+
+
+# ---------------------------------------------------------------------------
+# analyze_broken_file (tree-sitter-python)
+# ---------------------------------------------------------------------------
+
+
+class SyntaxIssue(BaseModel):
+    """One syntax error or missing token located by tree-sitter."""
+
+    line: int
+    column: int
+    kind: str
+    snippet: str
+
+
+class BrokenFileSymbol(BaseModel):
+    """A class or function extracted from a file even when it has syntax errors."""
+
+    kind: Literal["class", "function", "import"]
+    name: str
+    line: int
+    end_line: int
+
+
+class BrokenFileAnalysis(BaseModel):
+    """Fault-tolerant structural analysis via tree-sitter-python."""
+
+    file: str
+    has_syntax_errors: bool
+    syntax_issues: list[SyntaxIssue] = Field(default_factory=list)
+    symbols: list[BrokenFileSymbol] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# get_repo_map_compact (PageRank token-budgeted repo map)
+# ---------------------------------------------------------------------------
+
+
+class RankedFileEntry(BaseModel):
+    """One file ranked by PageRank centrality in the cross-file call graph."""
+
+    file: str
+    rank_score: float
+    top_symbols: list[str] = Field(default_factory=list)
+
+
+class CompactRepoMap(BaseModel):
+    """Token-budgeted architectural skeleton ranked by reference centrality."""
+
+    root: str
+    total_files_indexed: int
+    estimated_tokens: int
+    ranked_files: list[RankedFileEntry] = Field(default_factory=list)
+    compact_text: str

@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from ..analyzer import _load_python_ast, _resolve_target_function
-from ..mcp_tools.trace_function_with_sample import trace_function_with_sample
 from ..models import AnalyzerError, GeneratedTestResult
 
 
@@ -35,6 +34,8 @@ def generate_unit_tests(
     module_path = rel[:-3].replace("/", ".")
     if module_path.startswith("src."):
         module_path = module_path[4:]
+
+    from ..mcp_tools.trace_function_with_sample import trace_function_with_sample
 
     tr = trace_function_with_sample(
         file_path,

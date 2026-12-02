@@ -93,6 +93,25 @@ def test_get_execution_flow_skips_builtins_fast(tmp_path: Path):
     assert resolved_steps == []
 
 
+def test_tree_sitter_extracts_symbols_from_broken_file(tmp_path: Path):
+    from server.analyzers import analyze_broken_file
+
+    broken = tmp_path / "broken.py"
+    broken.write_text(
+        "class BrokenHelper:\n"
+        "    def ok_method(self, x):\n"
+        "        return x + 1\n\n"
+        "def incomplete_fn(a, b:\n"
+        "    return a\n",
+        encoding="utf-8",
+    )
+    res = analyze_broken_file("broken.py", root=tmp_path)
+    assert res.has_syntax_errors is True
+    assert len(res.syntax_issues) >= 1
+    assert any(s.name == "BrokenHelper" and s.kind == "class" for s in res.symbols)
+    assert any(s.name == "ok_method" and s.kind == "function" for s in res.symbols)
+
+
 # ---------------------------------------------------------------------------
 # Live End-to-End MCP Stdio Protocol Test
 # ---------------------------------------------------------------------------
@@ -138,6 +157,9 @@ def test_mcp_stdio_end_to_end_all_tools():
                     "search_codebase_concept",
                     "explain_git_history",
                     "generate_unit_tests",
+                    "resolve_symbol_semantically",
+                    "analyze_broken_file",
+                    "get_repo_map_compact",
                 }
                 assert expected == tool_names
 
@@ -345,7 +367,39 @@ def test_mcp_stdio_end_to_end_all_tools():
                 assert "def test_summarize_names_sample_behavior" in d18["test_code"]
                 assert "assert result == 'Alice, Bob'" in d18["test_code"]
 
-                # 19. Error case over MCP wire
+                # 19. resolve_symbol_semantically (Jedi)
+                r19 = await session.call_tool(
+                    "resolve_symbol_semantically",
+                    {"file_path": SAMPLE_ROUTER, "line": 18, "symbol_name": "get_user_service"},
+                )
+                d19 = _parse_tool_result(r19)
+                assert any(d["name"] == "get_user_service" for d in d19["definitions"])
+
+                # 20. get_repo_map_compact (SQLite + PageRank)
+                r20 = await session.call_tool(
+                    "get_repo_map_compact",
+                    {"max_tokens": 800, "scope_dir": "tests/fixtures"},
+                )
+                d20 = _parse_tool_result(r20)
+                assert d20["total_files_indexed"] >= 2
+                assert len(d20["compact_text"]) > 0
+
+                # 21. analyze_broken_file (tree-sitter-python)
+                r21 = await session.call_tool(
+                    "analyze_broken_file",
+                    {"file_path": SAMPLE_SERVICE},
+                )
+                d21 = _parse_tool_result(r21)
+                assert d21["has_syntax_errors"] is False
+                assert any(s["name"] == "UserRepository" for s in d21["symbols"])
+
+                # 22. Verify MCP Resources
+                res_list = await session.list_resources()
+                assert any(str(r.uri) == "codeanalyser://project-map" for r in res_list.resources)
+                pm_res = await session.read_resource("codeanalyser://project-map")
+                assert len(pm_res.contents) > 0
+
+                # 23. Error case over MCP wire
                 r_err = await session.call_tool(
                     "explain_function",
                     {"file_path": "tests/fixtures/does_not_exist.py", "function_name": "foo"},

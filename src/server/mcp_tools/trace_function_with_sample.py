@@ -13,7 +13,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
-from ..analyzer import _find_functions, _load_python_ast
+from ..analyzer import _load_python_ast, _resolve_target_function
 from ..common.logger import get_logger
 from ..models import (
     AnalyzerError,
@@ -238,23 +238,9 @@ def trace_function_with_sample(
         return loaded
     project_root, resolved, _, tree = loaded
 
-    hits = _find_functions(tree, function_name)
-    if not hits:
-        return AnalyzerError(error="function_not_found", message=f"No function named {function_name!r} in {file_path}")
-    if class_name:
-        filtered = [h for h in hits if h.class_name == class_name]
-        if not filtered:
-            return AnalyzerError(
-                error="function_not_found",
-                message=f"No method named {function_name!r} in class {class_name!r} in {file_path}",
-            )
-        hits = filtered
-    else:
-        top = [h for h in hits if h.class_name is None]
-        if len(top) == 1:
-            hits = top
-
-    hit = hits[0]
+    hit = _resolve_target_function(tree, file_path, function_name, class_name)
+    if isinstance(hit, AnalyzerError):
+        return hit
     rel = str(resolved.relative_to(project_root)).replace("\\", "/")
 
     # Synthesize sample_args / sample_kwargs if caller didn't provide them

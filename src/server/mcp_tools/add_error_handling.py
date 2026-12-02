@@ -21,9 +21,9 @@ from typing import Literal
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
+from ..analyzer import _load_python_ast
 from ..models import AnalyzerError, ErrorHandlingResult
 from ..common.logger import get_logger
-from ..common.security import PathError, get_project_root, resolve_within_root
 
 logger = get_logger(__name__)
 
@@ -86,45 +86,11 @@ def _add_error_handling(
     """Core logic for the add_error_handling tool."""
     logger.info("add_error_handling called: file=%s func=%s class=%s error_style=%s scope_dir=%s", file_path, function_name, class_name, error_style, scope_dir)
 
-    # --- Resolve and validate the file path ---
-    try:
-        project_root = root or get_project_root()
-    except PathError as exc:
-        logger.error("Failed to get project root: %s", exc)
-        return AnalyzerError(error="read_error", message=str(exc))
-
-    try:
-        resolved = resolve_within_root(file_path, project_root)
-    except PathError as exc:
-        logger.error("Path outside project root: %s", exc)
-        return AnalyzerError(error="outside_project_root", message=str(exc))
-
-    if not resolved.exists():
-        logger.warning("File not found: %s", file_path)
-        return AnalyzerError(error="file_not_found", message=f"File not found: {file_path}", detail=str(resolved))
-    if resolved.suffix != ".py":
-        logger.warning("Not a Python file: %s", file_path)
-        return AnalyzerError(error="not_a_python_file", message=f"Not a Python file: {file_path}")
-
-    # --- Read the source ---
-    try:
-        source = resolved.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        try:
-            source = resolved.read_text(encoding="utf-8-sig")
-        except OSError as exc:
-            logger.error("Failed to read file %s: %s", resolved, exc)
-            return AnalyzerError(error="read_error", message=f"Could not read {file_path}: {exc}")
-    except OSError as exc:
-        logger.error("Failed to read file %s: %s", resolved, exc)
-        return AnalyzerError(error="read_error", message=f"Could not read {file_path}: {exc}")
-
-    # --- Parse the source ---
-    try:
-        tree = ast.parse(source, filename=str(resolved))
-    except SyntaxError as exc:
-        logger.error("Syntax error in %s: %s (line %s)", file_path, exc.msg, exc.lineno)
-        return AnalyzerError(error="syntax_error", message=f"Could not parse {file_path}: {exc.msg}", detail=f"line {exc.lineno}")
+    loaded = _load_python_ast(file_path, root=root)
+    if isinstance(loaded, AnalyzerError):
+        logger.warning("add_error_handling: %s — %s", loaded.error, loaded.message)
+        return loaded
+    _, _, source, tree = loaded
 
     # --- Find the target function ---
     try:

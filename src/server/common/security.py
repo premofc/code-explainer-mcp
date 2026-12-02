@@ -19,31 +19,32 @@ class PathError(Exception):
     """Raised when a requested path is outside the project root or invalid."""
 
 
-def get_allowed_roots() -> list[Path]:
-    """Return all configured allowed root directories (primary root first)."""
-    primary = get_project_root()
-    roots: list[Path] = [primary]
-    raw = os.environ.get(ALLOWED_ROOTS_ENV_VAR, "")
-    if raw.strip():
-        sep = ";" if os.name == "nt" else ":"
-        # Also allow comma-separated paths
-        parts = [p.strip() for chunk in raw.split(sep) for p in chunk.split(",") if p.strip()]
-        for part in parts:
+def _parse_allowed_roots(base_root: Path) -> list[Path]:
+    """Return *base_root* plus any valid directories from ``CODEANALYSER_ALLOWED_ROOTS``."""
+    roots: list[Path] = [base_root]
+    raw = os.environ.get(ALLOWED_ROOTS_ENV_VAR, "").strip()
+    if not raw:
+        return roots
+
+    sep = ";" if os.name == "nt" else ":"
+    for chunk in raw.split(sep):
+        for part in chunk.split(","):
+            part = part.strip()
+            if not part:
+                continue
             cand = Path(part).expanduser().resolve()
             if cand.is_dir() and cand not in roots:
                 roots.append(cand)
     return roots
 
 
-def get_project_root(override: str | None = None) -> Path:
-    """Return the configured project root as an absolute, resolved path.
+def get_allowed_roots() -> list[Path]:
+    """Return all configured allowed root directories (primary root first)."""
+    return _parse_allowed_roots(get_project_root())
 
-    Priority:
-      1. ``override`` (if provided, must be inside ``CODEANALYSER_ROOT`` or
-         ``CODEANALYSER_ALLOWED_ROOTS``).
-      2. ``CODEANALYSER_ROOT`` env var (if set and points to an existing dir).
-      3. The current working directory.
-    """
+
+def get_project_root(override: str | None = None) -> Path:
+    """Return the configured project root as an absolute, resolved path."""
     env_root = os.environ.get(ROOT_ENV_VAR)
     if env_root:
         base_root = Path(env_root).expanduser().resolve()
@@ -59,25 +60,9 @@ def get_project_root(override: str | None = None) -> Path:
     if not cand.is_dir():
         raise PathError(f"project_root {override!r} is not an existing directory")
 
-    # Verify override is within base_root or one of CODEANALYSER_ALLOWED_ROOTS
-    allowed = [base_root]
-    raw = os.environ.get(ALLOWED_ROOTS_ENV_VAR, "")
-    if raw.strip():
-        sep = ";" if os.name == "nt" else ":"
-        for chunk in raw.split(sep):
-            for p in chunk.split(","):
-                p = p.strip()
-                if p:
-                    r = Path(p).expanduser().resolve()
-                    if r.is_dir() and r not in allowed:
-                        allowed.append(r)
-
-    for root in allowed:
-        try:
-            cand.relative_to(root)
-            return cand
-        except ValueError:
-            continue
+    allowed = _parse_allowed_roots(base_root)
+    if any(cand.is_relative_to(r) for r in allowed):
+        return cand
 
     raise PathError(
         f"project_root {override!r} is outside allowed roots: "

@@ -29,7 +29,6 @@ from .models import (
     CodeReductionReport,
     ConstantInfo,
     DataFlowAnalysis,
-    ErrorHandlingResult,
     ExecutionFlow,
     ExpressionPart,
     FileAnalysis,
@@ -202,24 +201,6 @@ def _build_import_map(module_tree: ast.Module) -> dict[str, str]:
                 bound = alias.asname or alias.name
                 imports[bound] = module
     return imports
-
-
-def _build_import_origins(module_tree: ast.Module) -> dict[str, tuple[str, str]]:
-    """Map every bound import name to its (source_module, original_symbol_name)."""
-    origins: dict[str, tuple[str, str]] = {}
-    for node in module_tree.body:
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                bound = alias.asname or alias.name.split(".")[0]
-                origins[bound] = (alias.name, alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            module = node.module or ""
-            if node.level > 0:
-                module = "." * node.level + module
-            for alias in node.names:
-                bound = alias.asname or alias.name
-                origins[bound] = (module, alias.name)
-    return origins
 
 
 def _resolve_module_to_file(
@@ -1087,86 +1068,19 @@ def explain_function(
         :class:`AnalyzerError` if the file/function could not be found.
     """
     logger.info("explain_function: file=%s func=%s class=%s scope_dir=%s", file_path, function_name, class_name, scope_dir)
-    try:
-        project_root = root or get_project_root()
-    except PathError as exc:
-        logger.error("explain_function: failed to get project root: %s", exc)
-        return AnalyzerError(error="read_error", message=str(exc))
-
-    # Auto-detect scope_dir from relative file_path if not provided
+    loaded = _load_python_ast(file_path, root=root)
+    if isinstance(loaded, AnalyzerError):
+        logger.warning("explain_function: %s — %s", loaded.error, loaded.message)
+        return loaded
+    project_root, resolved, source, tree = loaded
     scope_dir = _detect_scope_dir(file_path, project_root, scope_dir)
-
-    # Resolve and validate the file path.
-    try:
-        resolved = resolve_within_root(file_path, project_root)
-    except PathError as exc:
-        logger.warning("explain_function: path outside root: %s", exc)
-        return AnalyzerError(error="outside_project_root", message=str(exc))
-
-    if not resolved.exists():
-        logger.warning("explain_function: file not found: %s", resolved)
-        return AnalyzerError(
-            error="file_not_found",
-            message=f"File not found: {file_path}",
-            detail=str(resolved),
-        )
-    if resolved.suffix != ".py":
-        logger.warning("explain_function: not a Python file: %s", resolved)
-        return AnalyzerError(error="not_a_python_file", message=f"Not a Python file: {file_path}")
-
-    # Read and parse.
-    try:
-        source = _read_source(resolved)
-    except OSError as exc:
-        logger.error("explain_function: read error: %s", exc)
-        return AnalyzerError(error="read_error", message=str(exc))
-
-    try:
-        tree = ast.parse(source, filename=str(resolved))
-    except SyntaxError as exc:
-        logger.warning("explain_function: syntax error in %s: %s (line %s)", file_path, exc.msg, exc.lineno)
-        return AnalyzerError(
-            error="syntax_error",
-            message=f"Could not parse {file_path}: {exc.msg}",
-            detail=f"line {exc.lineno}",
-        )
 
     try:
         imports = _build_import_map(tree)
-
-        # Locate the function.
-        hits = _find_functions(tree, function_name)
-        if not hits:
-            logger.warning("explain_function: function %r not found in %s", function_name, file_path)
-            return AnalyzerError(
-                error="function_not_found",
-                message=f"No function named {function_name!r} in {file_path}",
-            )
-
-        # Disambiguate by class_name if provided.
-        if class_name:
-            filtered = [h for h in hits if h.class_name == class_name]
-            if not filtered:
-                logger.warning(
-                    "explain_function: method %r not found in class %r in %s",
-                    function_name, class_name, file_path,
-                )
-                return AnalyzerError(
-                    error="function_not_found",
-                    message=f"No method named {function_name!r} in class {class_name!r} in {file_path}",
-                )
-            hits = filtered
-
-        if len(hits) > 1:
-            # Prefer a top-level function if one exists.
-            top_level = [h for h in hits if h.class_name is None]
-            if len(top_level) == 1:
-                hits = top_level
-            elif class_name is None:
-                # Multiple matches and no class hint -- pick the first but note it.
-                pass
-
-        hit = hits[0]
+        hit = _resolve_target_function(tree, file_path, function_name, class_name)
+        if isinstance(hit, AnalyzerError):
+            logger.warning("explain_function: %s", hit.message)
+            return hit
         node = hit.node
         actual_class = hit.class_name
 
@@ -1510,38 +1424,12 @@ def analyze_file(
 ) -> FileAnalysis | AnalyzerError:
     """Extract a structured summary of an entire Python file."""
     logger.info("analyze_file: file=%s scope_dir=%s", file_path, scope_dir)
-    try:
-        project_root = root or get_project_root()
-    except PathError as exc:
-        logger.error("analyze_file: failed to get project root: %s", exc)
-        return AnalyzerError(error="read_error", message=str(exc))
-
+    loaded = _load_python_ast(file_path, root=root)
+    if isinstance(loaded, AnalyzerError):
+        logger.warning("analyze_file: %s — %s", loaded.error, loaded.message)
+        return loaded
+    project_root, resolved, source, tree = loaded
     scope_dir = _detect_scope_dir(file_path, project_root, scope_dir)
-
-    try:
-        resolved = resolve_within_root(file_path, project_root)
-    except PathError as exc:
-        logger.warning("analyze_file: path outside root: %s", exc)
-        return AnalyzerError(error="outside_project_root", message=str(exc))
-
-    if not resolved.exists():
-        logger.warning("analyze_file: file not found: %s", resolved)
-        return AnalyzerError(error="file_not_found", message=f"File not found: {file_path}", detail=str(resolved))
-    if resolved.suffix != ".py":
-        logger.warning("analyze_file: not a Python file: %s", resolved)
-        return AnalyzerError(error="not_a_python_file", message=f"Not a Python file: {file_path}")
-
-    try:
-        source = _read_source(resolved)
-    except OSError as exc:
-        logger.error("analyze_file: read error: %s", exc)
-        return AnalyzerError(error="read_error", message=str(exc))
-
-    try:
-        tree = ast.parse(source, filename=str(resolved))
-    except SyntaxError as exc:
-        logger.warning("analyze_file: syntax error in %s: %s (line %s)", file_path, exc.msg, exc.lineno)
-        return AnalyzerError(error="syntax_error", message=f"Could not parse {file_path}: {exc.msg}", detail=f"line {exc.lineno}")
 
     try:
         rel = str(resolved.relative_to(project_root)).replace("\\", "/")
@@ -1612,38 +1500,12 @@ def explain_symbol(
 ) -> SymbolInfo | AnalyzerError:
     """Determine where a symbol comes from and how it's used in a file."""
     logger.info("explain_symbol: file=%s symbol=%s scope_dir=%s", file_path, symbol_name, scope_dir)
-    try:
-        project_root = root or get_project_root()
-    except PathError as exc:
-        logger.error("explain_symbol: failed to get project root: %s", exc)
-        return AnalyzerError(error="read_error", message=str(exc))
-
+    loaded = _load_python_ast(file_path, root=root)
+    if isinstance(loaded, AnalyzerError):
+        logger.warning("explain_symbol: %s — %s", loaded.error, loaded.message)
+        return loaded
+    project_root, resolved, _, tree = loaded
     scope_dir = _detect_scope_dir(file_path, project_root, scope_dir)
-
-    try:
-        resolved = resolve_within_root(file_path, project_root)
-    except PathError as exc:
-        logger.warning("explain_symbol: path outside root: %s", exc)
-        return AnalyzerError(error="outside_project_root", message=str(exc))
-
-    if not resolved.exists():
-        logger.warning("explain_symbol: file not found: %s", resolved)
-        return AnalyzerError(error="file_not_found", message=f"File not found: {file_path}", detail=str(resolved))
-    if resolved.suffix != ".py":
-        logger.warning("explain_symbol: not a Python file: %s", resolved)
-        return AnalyzerError(error="not_a_python_file", message=f"Not a Python file: {file_path}")
-
-    try:
-        source = _read_source(resolved)
-    except OSError as exc:
-        logger.error("explain_symbol: read error: %s", exc)
-        return AnalyzerError(error="read_error", message=str(exc))
-
-    try:
-        tree = ast.parse(source, filename=str(resolved))
-    except SyntaxError as exc:
-        logger.warning("explain_symbol: syntax error in %s: %s (line %s)", file_path, exc.msg, exc.lineno)
-        return AnalyzerError(error="syntax_error", message=f"Could not parse {file_path}: {exc.msg}", detail=f"line {exc.lineno}")
 
     try:
         imports = _build_import_map(tree)
@@ -1821,52 +1683,18 @@ def get_execution_flow(
 ) -> ExecutionFlow | AnalyzerError:
     """Heuristically trace a call chain from a function across the project."""
     logger.info("get_execution_flow: file=%s func=%s class=%s scope_dir=%s", file_path, function_name, class_name, scope_dir)
-    try:
-        project_root = root or get_project_root()
-    except PathError as exc:
-        logger.error("get_execution_flow: failed to get project root: %s", exc)
-        return AnalyzerError(error="read_error", message=str(exc))
-
+    loaded = _load_python_ast(file_path, root=root)
+    if isinstance(loaded, AnalyzerError):
+        logger.warning("get_execution_flow: %s — %s", loaded.error, loaded.message)
+        return loaded
+    project_root, resolved, _, tree = loaded
     scope_dir = _detect_scope_dir(file_path, project_root, scope_dir)
 
     try:
-        resolved = resolve_within_root(file_path, project_root)
-    except PathError as exc:
-        logger.warning("get_execution_flow: path outside root: %s", exc)
-        return AnalyzerError(error="outside_project_root", message=str(exc))
-
-    if not resolved.exists():
-        logger.warning("get_execution_flow: file not found: %s", resolved)
-        return AnalyzerError(error="file_not_found", message=f"File not found: {file_path}", detail=str(resolved))
-    if resolved.suffix != ".py":
-        logger.warning("get_execution_flow: not a Python file: %s", resolved)
-        return AnalyzerError(error="not_a_python_file", message=f"Not a Python file: {file_path}")
-
-    try:
-        source = _read_source(resolved)
-        tree = ast.parse(source, filename=str(resolved))
-    except SyntaxError as exc:
-        logger.warning("get_execution_flow: syntax error in %s: %s (line %s)", file_path, exc.msg, exc.lineno)
-        return AnalyzerError(error="syntax_error", message=f"Could not parse {file_path}: {exc.msg}", detail=f"line {exc.lineno}")
-    except OSError as exc:
-        logger.error("get_execution_flow: read error: %s", exc)
-        return AnalyzerError(error="read_error", message=str(exc))
-
-    try:
-        hits = _find_functions(tree, function_name)
-        if not hits:
-            logger.warning("get_execution_flow: function %r not found in %s", function_name, file_path)
-            return AnalyzerError(error="function_not_found", message=f"No function named {function_name!r} in {file_path}")
-        if class_name:
-            filtered = [h for h in hits if h.class_name == class_name]
-            if not filtered:
-                logger.warning("get_execution_flow: method %r not found in class %r in %s", function_name, class_name, file_path)
-                return AnalyzerError(
-                    error="function_not_found",
-                    message=f"No method named {function_name!r} in class {class_name!r} in {file_path}",
-                )
-            hits = filtered
-        hit = hits[0]
+        hit = _resolve_target_function(tree, file_path, function_name, class_name)
+        if isinstance(hit, AnalyzerError):
+            logger.warning("get_execution_flow: %s", hit.message)
+            return hit
 
         rel = str(resolved.relative_to(project_root)).replace("\\", "/")
         imports = _build_import_map(tree)
@@ -2221,34 +2049,12 @@ def explain_class(
 ) -> ClassExplanation | AnalyzerError:
     """Extract structural facts about a class definition."""
     logger.info("explain_class: file=%s class=%s scope_dir=%s", file_path, class_name, scope_dir)
-    try:
-        project_root = root or get_project_root()
-    except PathError as exc:
-        logger.error("explain_class: failed to get project root: %s", exc)
-        return AnalyzerError(error="read_error", message=str(exc))
-
+    loaded = _load_python_ast(file_path, root=root)
+    if isinstance(loaded, AnalyzerError):
+        logger.warning("explain_class: %s — %s", loaded.error, loaded.message)
+        return loaded
+    project_root, resolved, source, tree = loaded
     scope_dir = _detect_scope_dir(file_path, project_root, scope_dir)
-
-    try:
-        resolved = resolve_within_root(file_path, project_root)
-    except PathError as exc:
-        logger.warning("explain_class: path outside root: %s", exc)
-        return AnalyzerError(error="outside_project_root", message=str(exc))
-
-    if not resolved.exists():
-        logger.warning("explain_class: file not found: %s", resolved)
-        return AnalyzerError(error="file_not_found", message=f"File not found: {file_path}", detail=str(resolved))
-    if resolved.suffix != ".py":
-        logger.warning("explain_class: not a Python file: %s", resolved)
-        return AnalyzerError(error="not_a_python_file", message=f"Not a Python file: {file_path}")
-
-    try:
-        source = _read_source(resolved)
-        tree = ast.parse(source, filename=str(resolved))
-    except SyntaxError as exc:
-        return AnalyzerError(error="syntax_error", message=f"Could not parse {file_path}: {exc.msg}", detail=f"line {exc.lineno}")
-    except OSError as exc:
-        return AnalyzerError(error="read_error", message=str(exc))
 
     target_class_node: ast.ClassDef | None = None
     for node in ast.walk(tree):
@@ -2433,6 +2239,32 @@ def _load_python_ast(
         return AnalyzerError(error="read_error", message=str(exc))
 
     return project_root, resolved, source, tree
+
+
+def _resolve_target_function(
+    tree: ast.Module,
+    file_path: str,
+    function_name: str,
+    class_name: str | None,
+) -> _FuncHit | AnalyzerError:
+    """Locate a single function/method in *tree* or return an AnalyzerError."""
+    hits = _find_functions(tree, function_name)
+    if not hits:
+        return AnalyzerError(error="function_not_found", message=f"No function named {function_name!r} in {file_path}")
+
+    if class_name:
+        filtered = [h for h in hits if h.class_name == class_name]
+        if not filtered:
+            return AnalyzerError(
+                error="function_not_found",
+                message=f"No method named {function_name!r} in class {class_name!r} in {file_path}",
+            )
+        return filtered[0]
+
+    top = [h for h in hits if h.class_name is None]
+    if len(top) == 1:
+        return top[0]
+    return hits[0]
 
 
 # ===========================================================================
@@ -2684,23 +2516,9 @@ def analyze_data_flow(
         return loaded
     project_root, resolved, _, tree = loaded
 
-    hits = _find_functions(tree, function_name)
-    if not hits:
-        return AnalyzerError(error="function_not_found", message=f"No function named {function_name!r} in {file_path}")
-    if class_name:
-        filtered = [h for h in hits if h.class_name == class_name]
-        if not filtered:
-            return AnalyzerError(
-                error="function_not_found",
-                message=f"No method named {function_name!r} in class {class_name!r} in {file_path}",
-            )
-        hits = filtered
-    else:
-        top = [h for h in hits if h.class_name is None]
-        if len(top) == 1:
-            hits = top
-
-    hit = hits[0]
+    hit = _resolve_target_function(tree, file_path, function_name, class_name)
+    if isinstance(hit, AnalyzerError):
+        return hit
     rel = str(resolved.relative_to(project_root)).replace("\\", "/")
     return _analyze_function_data_flow(hit.node, rel, hit.class_name)
 

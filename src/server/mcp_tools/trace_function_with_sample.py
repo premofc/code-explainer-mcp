@@ -1,4 +1,4 @@
-"""trace_function_with_sample tool — sandboxed dry-run with mocked deps & line-by-line data state."""
+"""trace_function_with_sample tool — subprocess trace with mocked deps and line-by-line data state."""
 
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ class_name = payload.get("class_name")
 sample_args = payload.get("sample_args") or []
 sample_kwargs = payload.get("sample_kwargs") or {}
 mock_modules = payload.get("mock_modules") or []
+mock_behaviors = payload.get("mock_behaviors") or {}
 max_steps = int(payload.get("max_steps", 100))
 sys_paths = payload.get("sys_paths") or []
 
@@ -48,24 +49,101 @@ for p in reversed(sys_paths):
         sys.path.insert(0, p)
 
 mocked_used = []
+mock_modules_used = []
+automatically_mocked = []
+mock_behavior_summaries = []
+configured_mock_targets = []
+
+def _configure_mock_module(module_name, module_mock):
+    for target_path, behavior in mock_behaviors.items():
+        prefix = module_name + "."
+        if not target_path.startswith(prefix) or not isinstance(behavior, dict):
+            continue
+        target = module_mock
+        for part in target_path[len(prefix):].split("."):
+            target = getattr(target, part)
+        if "return_value" in behavior:
+            target.return_value = behavior["return_value"]
+            if target_path not in configured_mock_targets:
+                configured_mock_targets.append(target_path)
+                mock_behavior_summaries.append(
+                    f"{target_path} returns {repr(behavior['return_value'])[:120]}"
+                )
+        elif "raise" in behavior:
+            spec = behavior["raise"]
+            exception_types = {
+                "ValueError": ValueError,
+                "TypeError": TypeError,
+                "RuntimeError": RuntimeError,
+                "TimeoutError": TimeoutError,
+                "PermissionError": PermissionError,
+            }
+            exception_type = exception_types[spec["type"]]
+            target.side_effect = exception_type(spec.get("message", "mocked failure"))
+            if target_path not in configured_mock_targets:
+                configured_mock_targets.append(target_path)
+                mock_behavior_summaries.append(
+                    f"{target_path} raises {spec['type']}: {spec.get('message', 'mocked failure')}"
+                )
 
 # Pre-mock requested modules
 for mod_name in mock_modules:
-    if mod_name not in sys.modules:
-        sys.modules[mod_name] = MagicMock()
+    parent = None
+    path_parts = []
+    module_mock = None
+    for part in mod_name.split("."):
+        path_parts.append(part)
+        module_path = ".".join(path_parts)
+        module_mock = MagicMock(name=module_path)
+        sys.modules[module_path] = module_mock
+        if parent is not None:
+            setattr(parent, part, module_mock)
+        parent = module_mock
+    if mod_name not in mocked_used:
         mocked_used.append(mod_name)
+    _configure_mock_module(mod_name, module_mock)
 
-# Auto-stub missing imports on ImportError
+# Auto-stub only when the requested module itself is missing. A missing
+# transitive dependency or other import-time failure must remain visible.
 _orig_import = builtins.__import__
 def _mocking_import(name, globals=None, locals=None, fromlist=(), level=0):
     try:
-        return _orig_import(name, globals, locals, fromlist, level)
-    except Exception:
-        top = name.split(".")[0]
-        if top not in sys.modules:
-            sys.modules[top] = MagicMock()
-            if top not in mocked_used:
-                mocked_used.append(top)
+        imported = _orig_import(name, globals, locals, fromlist, level)
+        for mock_name in mocked_used:
+            if name == mock_name or name.startswith(mock_name + "."):
+                if mock_name not in mock_modules_used:
+                    mock_modules_used.append(mock_name)
+        return imported
+    except ModuleNotFoundError as exc:
+        missing_name = exc.name or ""
+        importer_name = (globals or {}).get("__name__")
+        # Only auto-stub an import written in the analyzed module. A missing
+        # dependency raised while another package initializes is a real
+        # package failure and must not be hidden by a MagicMock.
+        if importer_name != "_trace_target_mod":
+            raise
+        if not (missing_name == name or name.startswith(missing_name + ".")):
+            raise
+        parts = missing_name.split(".")
+        top = parts[0]
+        parent = None
+        path_parts = []
+        for part in parts:
+            path_parts.append(part)
+            module_name = ".".join(path_parts)
+            module_mock = sys.modules.get(module_name)
+            if module_mock is None:
+                module_mock = MagicMock(name=module_name)
+                sys.modules[module_name] = module_mock
+                if parent is not None:
+                    setattr(parent, part, module_mock)
+                if module_name not in mocked_used:
+                    mocked_used.append(module_name)
+                    automatically_mocked.append(module_name)
+                    _configure_mock_module(module_name, module_mock)
+            parent = module_mock
+        if missing_name not in mock_modules_used:
+            mock_modules_used.append(missing_name)
         return sys.modules[top]
 
 builtins.__import__ = _mocking_import
@@ -77,6 +155,13 @@ try:
     spec.loader.exec_module(mod)
 finally:
     builtins.__import__ = _orig_import
+
+unconfigured_targets = [target for target in mock_behaviors if target not in configured_mock_targets]
+if unconfigured_targets:
+    print(json.dumps({
+        "mock_config_error": "No mocked module matched these behavior targets: " + ", ".join(unconfigured_targets),
+    }))
+    sys.exit(0)
 
 if class_name:
     cls = getattr(mod, class_name)
@@ -180,8 +265,56 @@ except Exception as exc:
 finally:
     sys.settrace(None)
 
+mocked_calls = []
+for module_name in mocked_used:
+    module_mock = sys.modules.get(module_name)
+    for call in getattr(module_mock, "mock_calls", [])[:100]:
+        mocked_calls.append(f"{module_name}: {call!s}"[:300])
+
+uninvoked_mock_behaviors = []
+for target_path in dict.fromkeys(configured_mock_targets):
+    matching_modules = [name for name in mocked_used if target_path.startswith(name + ".")]
+    if not matching_modules:
+        uninvoked_mock_behaviors.append(target_path)
+        continue
+    module_name = max(matching_modules, key=len)
+    call_target = target_path[len(module_name) + 1:]
+    expected_call = f"{module_name}: call.{call_target}("
+    if not any(expected_call in call for call in mocked_calls):
+        uninvoked_mock_behaviors.append(target_path)
+
+mocking_notes = []
+if mocked_used:
+    mocking_notes.append(
+        "Mock modules replace external dependencies for this sample only; no real service call or side effect was verified."
+    )
+unused_requested_mocks = [name for name in mocked_used if name not in automatically_mocked and name not in mock_modules_used]
+if unused_requested_mocks:
+    mocking_notes.append(
+        "These requested mock modules were not imported by the target: " + ", ".join(unused_requested_mocks) + "."
+    )
+if automatically_mocked:
+    mocking_notes.append(
+        "Some missing imports were replaced automatically. Results involving those imports are simulated."
+    )
+if mock_behavior_summaries:
+    mocking_notes.append(
+        "Configured mock behaviors are test values supplied by the caller, not responses from a real service."
+    )
+if uninvoked_mock_behaviors:
+    mocking_notes.append(
+        "These mock behaviors were configured but their targets were not called: "
+        + ", ".join(uninvoked_mock_behaviors) + "."
+    )
+
 print(json.dumps({
     "mocked_modules": mocked_used,
+    "mock_modules_used": mock_modules_used,
+    "automatically_mocked_modules": automatically_mocked,
+    "mocked_calls": mocked_calls,
+    "mock_behavior_summaries": mock_behavior_summaries,
+    "uninvoked_mock_behaviors": uninvoked_mock_behaviors,
+    "mocking_notes": mocking_notes,
     "steps": steps,
     "return_type": ret_type,
     "return_value_preview": ret_val,
@@ -219,6 +352,79 @@ def _synthesize_sample_value(annotation: str | None, default: str | None) -> Any
     return None
 
 
+_MOCK_EXCEPTION_TYPES = frozenset({
+    "ValueError", "TypeError", "RuntimeError", "TimeoutError", "PermissionError",
+})
+
+
+def _validate_mock_behaviors(behaviors: dict[str, dict[str, Any]]) -> AnalyzerError | None:
+    """Reject unsafe or malformed mock behavior configuration before starting Python."""
+    if not isinstance(behaviors, dict):
+        return AnalyzerError(error="invalid_mock_config", message="Mock behaviors must be a JSON object.")
+    if len(behaviors) > 50:
+        return AnalyzerError(error="invalid_mock_config", message="At most 50 mock behaviors may be configured.")
+    try:
+        encoded = json.dumps(behaviors)
+    except (TypeError, ValueError) as exc:
+        return AnalyzerError(error="invalid_mock_config", message=f"Mock behaviors must contain JSON values: {exc}")
+    if len(encoded) > 50_000:
+        return AnalyzerError(error="invalid_mock_config", message="Mock behavior configuration exceeds 50 KB.")
+
+    for target, behavior in behaviors.items():
+        if (
+            not isinstance(target, str)
+            or len(target) > 300
+            or not target
+            or len(target.split(".")) < 2
+            or any(not part.isidentifier() for part in target.split("."))
+        ):
+            return AnalyzerError(
+                error="invalid_mock_config",
+                message=f"Invalid mock target {target!r}; use a dotted Python name such as 'billing.client.charge'.",
+            )
+        if not isinstance(behavior, dict) or len(behavior) != 1:
+            return AnalyzerError(
+                error="invalid_mock_config",
+                message=f"Mock behavior for {target!r} must contain exactly one of 'return_value' or 'raise'.",
+            )
+        if "return_value" in behavior:
+            continue
+        if "raise" not in behavior or not isinstance(behavior["raise"], dict):
+            return AnalyzerError(
+                error="invalid_mock_config",
+                message=f"Mock behavior for {target!r} must contain 'return_value' or a 'raise' object.",
+            )
+        raise_spec = behavior["raise"]
+        if raise_spec.get("type") not in _MOCK_EXCEPTION_TYPES:
+            return AnalyzerError(
+                error="invalid_mock_config",
+                message=f"Unsupported mock exception for {target!r}; allowed types: {', '.join(sorted(_MOCK_EXCEPTION_TYPES))}.",
+            )
+        if not isinstance(raise_spec.get("message", "mocked failure"), str):
+            return AnalyzerError(error="invalid_mock_config", message=f"Mock exception message for {target!r} must be text.")
+    return None
+
+
+def _validate_mock_modules(modules: list[str]) -> AnalyzerError | None:
+    """Validate dotted Python module names before installing them in sys.modules."""
+    if not isinstance(modules, list):
+        return AnalyzerError(error="invalid_mock_config", message="mock_modules must be a list of module names.")
+    if len(modules) > 50:
+        return AnalyzerError(error="invalid_mock_config", message="At most 50 mock modules may be configured.")
+    for module in modules:
+        if (
+            not isinstance(module, str)
+            or len(module) > 300
+            or not module
+            or any(not part.isidentifier() for part in module.split("."))
+        ):
+            return AnalyzerError(
+                error="invalid_mock_config",
+                message=f"Invalid module name {module!r}; use a dotted Python module name such as 'billing.client'.",
+            )
+    return None
+
+
 def trace_function_with_sample(
     file_path: str,
     function_name: str,
@@ -227,12 +433,13 @@ def trace_function_with_sample(
     sample_args: list[Any] | None = None,
     sample_kwargs: dict[str, Any] | None = None,
     mock_modules: list[str] | None = None,
+    mock_behaviors: dict[str, dict[str, Any]] | None = None,
     max_steps: int = 100,
     root: Path | None = None,
     scope_dir: str | None = None,
     project_root_override: str | None = None,
 ) -> FunctionTraceResult | AnalyzerError:
-    """Execute a function in a sandboxed subprocess with sample/mocked inputs and trace line-by-line state."""
+    """Execute a function in a subprocess with sample/mocked inputs and trace line-by-line state."""
     loaded = _load_python_ast(file_path, root=root, project_root_override=project_root_override)
     if isinstance(loaded, AnalyzerError):
         return loaded
@@ -241,6 +448,20 @@ def trace_function_with_sample(
     hit = _resolve_target_function(tree, file_path, function_name, class_name)
     if isinstance(hit, AnalyzerError):
         return hit
+
+    module_error = _validate_mock_modules(mock_modules or [])
+    if module_error is not None:
+        return module_error
+    behavior_error = _validate_mock_behaviors(mock_behaviors or {})
+    if behavior_error is not None:
+        return behavior_error
+    effective_mock_modules = list(dict.fromkeys([
+        *(mock_modules or []),
+        *(target.split(".", 1)[0] for target in (mock_behaviors or {})),
+    ]))
+    module_error = _validate_mock_modules(effective_mock_modules)
+    if module_error is not None:
+        return module_error
     rel = str(resolved.relative_to(project_root)).replace("\\", "/")
 
     # Synthesize sample_args / sample_kwargs if caller didn't provide them
@@ -268,7 +489,8 @@ def trace_function_with_sample(
         "class_name": hit.class_name,
         "sample_args": args_to_use,
         "sample_kwargs": kwargs_to_use,
-        "mock_modules": mock_modules or [],
+        "mock_modules": effective_mock_modules,
+        "mock_behaviors": mock_behaviors or {},
         "max_steps": clamped_steps,
         "sys_paths": sys_paths,
     }
@@ -289,13 +511,16 @@ def trace_function_with_sample(
             message=f"Tracing {function_name!r} timed out after 5 seconds.",
         )
     except OSError as exc:
-        return AnalyzerError(error="execution_error", message=f"Failed to launch sandbox: {exc}")
+        return AnalyzerError(error="execution_error", message=f"Failed to launch trace subprocess: {exc}")
 
     if proc.returncode != 0:
+        stderr = proc.stderr.strip()
+        stdout = proc.stdout.strip()
+        failure_detail = stderr[-500:] if stderr else stdout[:500]
         return AnalyzerError(
             error="execution_error",
-            message=f"Sandbox execution failed (exit {proc.returncode})",
-            detail=proc.stderr.strip()[:500] or proc.stdout.strip()[:500],
+            message=f"Trace subprocess failed (exit {proc.returncode})",
+            detail=failure_detail,
         )
 
     try:
@@ -306,6 +531,9 @@ def trace_function_with_sample(
             message=f"Invalid tracer output: {exc}",
             detail=proc.stdout[:500],
         )
+
+    if out.get("mock_config_error"):
+        return AnalyzerError(error="invalid_mock_config", message=out["mock_config_error"])
 
     steps = [
         TraceLineEvent(
@@ -327,6 +555,12 @@ def trace_function_with_sample(
         sample_args_used=[repr(a) for a in args_to_use],
         sample_kwargs_used={k: repr(v) for k, v in kwargs_to_use.items()},
         mocked_modules=out.get("mocked_modules", []),
+        mock_modules_used=out.get("mock_modules_used", []),
+        automatically_mocked_modules=out.get("automatically_mocked_modules", []),
+        mocked_calls=out.get("mocked_calls", []),
+        mock_behavior_summaries=out.get("mock_behavior_summaries", []),
+        uninvoked_mock_behaviors=out.get("uninvoked_mock_behaviors", []),
+        mocking_notes=out.get("mocking_notes", []),
         steps=steps,
         return_type=out.get("return_type"),
         return_value_preview=out.get("return_value_preview"),
@@ -343,27 +577,26 @@ def register(server: MCPServer) -> None:
         name="trace_function_with_sample",
         title="Dry-run a function with sample/mocked data and trace every line",
         description=(
-            "Run a Python function in a sandboxed subprocess with sample inputs "
+            "Run a Python function in a separate subprocess with sample inputs. This has a timeout but is NOT a security sandbox; the code may still access files, environment variables, or network resources. Only trace trusted code. "
             "(auto-synthesized or caller-provided) and automatic unittest.mock "
-            "stubbing for missing/external dependencies. Uses sys.settrace to "
-            "capture every executed line along with the exact runtime type, "
-            "length, and value preview of every local variable before/after each line.\n\n"
+            "stubbing for missing/external dependencies. Captures values at line events, which occur before a line runs; walkthrough_function aligns observed changes with the line that caused them.\n\n"
             "Args:\n"
             "  file_path: Path to the .py file.\n"
             "  function_name: Function or method name to trace.\n"
             "  class_name: Optional class name if tracing a method.\n"
             "  sample_args: Optional JSON list of positional arguments.\n"
             "  sample_kwargs: Optional JSON dict of keyword arguments.\n"
-            "  mock_modules: Optional list of module names to stub with MagicMock.\n"
+            "  mock_modules: Optional list of module names to replace with mocks, even if installed.\n"
+            "  mock_behaviors: Optional map from dotted mock target to {return_value: JSON value} or {raise: {type, message}}. Its top-level module is automatically mocked. Example: {'learning_gateway.gateway.charge': {'return_value': {'status': 'approved', 'receipt_id': 'R-42'}}}. Mock results are simulated; imported mocks, calls, arguments, and configured results are reported.\n"
             "  max_steps: Max traced line events to return (default 100, max 300).\n"
             "  scope_dir: Optional subproject directory.\n"
             "  project_root: Optional root override (must be in allowed roots)."
         ),
         annotations=ToolAnnotations(
-            readOnlyHint=True,
-            destructiveHint=False,
-            idempotentHint=True,
-            openWorldHint=False,
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=True,
         ),
     )
     def trace_function_with_sample_tool(
@@ -373,6 +606,7 @@ def register(server: MCPServer) -> None:
         sample_args: list[Any] | None = None,
         sample_kwargs: dict[str, Any] | None = None,
         mock_modules: list[str] | None = None,
+        mock_behaviors: dict[str, dict[str, Any]] | None = None,
         max_steps: int = 100,
         scope_dir: str | None = None,
         project_root: str | None = None,
@@ -387,6 +621,7 @@ def register(server: MCPServer) -> None:
                 sample_args=sample_args,
                 sample_kwargs=sample_kwargs,
                 mock_modules=mock_modules,
+                mock_behaviors=mock_behaviors,
                 max_steps=max_steps,
                 scope_dir=scope_dir,
                 project_root_override=project_root,

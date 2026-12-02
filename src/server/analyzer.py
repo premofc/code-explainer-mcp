@@ -1,7 +1,7 @@
 """Deterministic Python code analysis using the `ast` module.
 
 This module extracts *facts* about a function -- no interpretation, no LLM.
-The host LLM (Devin) takes these structured facts and turns them into a
+The host LLM takes these structured facts and turns them into a
 plain-English, line-by-line explanation at whatever level the caller wants.
 
 Public entry point: :func:`explain_function`, which returns a

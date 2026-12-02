@@ -117,8 +117,8 @@ def test_tree_sitter_extracts_symbols_from_broken_file(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def test_mcp_stdio_end_to_end_all_tools():
-    """Spawn the real MCP server over stdio and exercise all 7 tools."""
+def test_mcp_stdio_end_to_end_all_tools(tmp_path: Path):
+    """Spawn the real MCP server over stdio and exercise all registered tools."""
 
     async def _run() -> None:
         env = os.environ.copy()
@@ -164,13 +164,17 @@ def test_mcp_stdio_end_to_end_all_tools():
                 }
                 assert expected == tool_names
 
-                # Verify read_only_hint annotation is set on all analysis tools
+                # Sample execution can have side effects; advertise that to MCP hosts.
                 for t in tools_res.tools:
                     assert t.annotations is not None
-                    if t.name == "set_project_root":
+                    if t.name in {"set_project_root", "trace_function_with_sample", "walkthrough_function"}:
                         assert t.annotations.read_only_hint is False
                     else:
                         assert t.annotations.read_only_hint is True
+                    if t.name in {"trace_function_with_sample", "walkthrough_function"}:
+                        assert t.annotations.destructive_hint is True
+                        assert t.annotations.idempotent_hint is False
+                        assert t.annotations.open_world_hint is True
 
                 # 1. explain_function
                 r1 = await session.call_tool(
@@ -281,6 +285,170 @@ def test_mcp_stdio_end_to_end_all_tools():
                     for v in step["variables"]
                 )
 
+                # 10b. Explicitly mock a missing external gateway and prove
+                # that the call returns a MagicMock instead of making a charge.
+                mocked_file = tmp_path / "mocked_payment.py"
+                mocked_file.write_text(
+                    "from learning_gateway import gateway\n\n"
+                    "def charge(amount: int) -> str:\n"
+                    "    receipt = gateway.charge(amount)\n"
+                    "    return f'Requested {amount}; {receipt['status']} ({receipt['receipt_id']})'\n",
+                    encoding="utf-8",
+                )
+                r10b = await session.call_tool(
+                    "trace_function_with_sample",
+                    {
+                        "file_path": "mocked_payment.py",
+                        "function_name": "charge",
+                        "sample_args": [42],
+                        "mock_modules": ["learning_gateway"],
+                        "project_root": str(tmp_path),
+                    },
+                )
+                d10b = _parse_tool_result(r10b)
+                assert d10b["mocked_modules"] == ["learning_gateway"]
+                assert d10b["mock_modules_used"] == ["learning_gateway"]
+                assert d10b["exception"] is None
+                assert d10b["return_type"] == "str"
+                assert "Requested 42" in d10b["return_value_preview"]
+                assert "MagicMock" in d10b["return_value_preview"]
+                assert any("gateway.charge(42)" in call for call in d10b["mocked_calls"])
+                assert any("no real service call" in note for note in d10b["mocking_notes"])
+
+                r10c = await session.call_tool(
+                    "trace_function_with_sample",
+                    {
+                        "file_path": "mocked_payment.py",
+                        "function_name": "charge",
+                        "sample_args": [42],
+                        "mock_behaviors": {
+                            "learning_gateway.gateway.charge": {
+                                "return_value": {"status": "approved", "receipt_id": "R-42"},
+                            },
+                        },
+                        "project_root": str(tmp_path),
+                    },
+                )
+                d10c = _parse_tool_result(r10c)
+                assert d10c["mocked_modules"] == ["learning_gateway"]
+                assert d10c["mock_modules_used"] == ["learning_gateway"]
+                assert d10c["exception"] is None
+                assert d10c["return_value_preview"] == "'Requested 42; approved (R-42)'"
+                assert any("approved" in behavior for behavior in d10c["mock_behavior_summaries"])
+                assert any("test values" in note for note in d10c["mocking_notes"])
+
+                r10f = await session.call_tool(
+                    "walkthrough_function",
+                    {
+                        "file_path": "mocked_payment.py",
+                        "function_name": "charge",
+                        "sample_args": [42],
+                        "run_sample": True,
+                        "mock_behaviors": {
+                            "learning_gateway.gateway.charge": {
+                                "return_value": {"status": "approved", "receipt_id": "R-42"},
+                            },
+                        },
+                        "project_root": str(tmp_path),
+                    },
+                )
+                d10f = _parse_tool_result(r10f)
+                assert "approved (R-42)" in d10f["sample_run_summary"]
+                assert any("no real service call" in note for note in d10f["sample_observations"])
+                assert any("gateway.charge(42)" in call for call in d10f["sample_trace"]["mocked_calls"])
+
+                r10g = await session.call_tool(
+                    "trace_function_with_sample",
+                    {
+                        "file_path": "mocked_payment.py",
+                        "function_name": "charge",
+                        "sample_args": [42],
+                        "mock_behaviors": {
+                            "learning_gateway.gateway.charge": {
+                                "raise": {"type": "ValueError", "message": "card declined"},
+                            },
+                        },
+                        "project_root": str(tmp_path),
+                    },
+                )
+                d10g = _parse_tool_result(r10g)
+                assert d10g["exception"] == "ValueError: card declined"
+                assert any("raises ValueError" in behavior for behavior in d10g["mock_behavior_summaries"])
+
+                r10i = await session.call_tool(
+                    "trace_function_with_sample",
+                    {
+                        "file_path": "mocked_payment.py",
+                        "function_name": "charge",
+                        "sample_args": [42],
+                        "mock_behaviors": {
+                            "learning_gateway.gatway.charge": {
+                                "return_value": {"status": "approved", "receipt_id": "R-42"},
+                            },
+                        },
+                        "project_root": str(tmp_path),
+                    },
+                )
+                d10i = _parse_tool_result(r10i)
+                assert d10i["uninvoked_mock_behaviors"] == ["learning_gateway.gatway.charge"]
+                assert any("were configured but their targets were not called" in note for note in d10i["mocking_notes"])
+
+                r10h = await session.call_tool(
+                    "trace_function_with_sample",
+                    {
+                        "file_path": "mocked_payment.py",
+                        "function_name": "charge",
+                        "mock_modules": ["learning_gateway"],
+                        "mock_behaviors": {
+                            "learning_gateway.gateway.charge": {
+                                "raise": {"type": "SystemExit", "message": "unsupported"},
+                            },
+                        },
+                        "project_root": str(tmp_path),
+                    },
+                )
+                d10h = _parse_tool_result(r10h)
+                assert d10h["error"] == "invalid_mock_config"
+
+                # Automatically mock only genuinely missing requested imports.
+                r10d = await session.call_tool(
+                    "trace_function_with_sample",
+                    {
+                        "file_path": "mocked_payment.py",
+                        "function_name": "charge",
+                        "sample_args": [7],
+                        "project_root": str(tmp_path),
+                    },
+                )
+                d10d = _parse_tool_result(r10d)
+                assert d10d["automatically_mocked_modules"] == ["learning_gateway"]
+                assert d10d["exception"] is None
+
+                # Do not mask an installed package failing due to its own missing dependency.
+                broken_package = tmp_path / "broken_dependency"
+                broken_package.mkdir()
+                (broken_package / "__init__.py").write_text(
+                    "import missing_transitive_dependency\nVALUE = 1\n",
+                    encoding="utf-8",
+                )
+                (tmp_path / "broken_import.py").write_text(
+                    "from broken_dependency import VALUE\n"
+                    "def use_value():\n"
+                    "    return VALUE\n",
+                    encoding="utf-8",
+                )
+                r10e = await session.call_tool(
+                    "trace_function_with_sample",
+                    {
+                        "file_path": "broken_import.py",
+                        "function_name": "use_value",
+                        "project_root": str(tmp_path),
+                    },
+                )
+                d10e = _parse_tool_result(r10e)
+                assert d10e["error"] == "execution_error"
+                assert "missing_transitive_dependency" in d10e["detail"]
+
                 # 11. find_code_reductions on src/server
                 r11 = await session.call_tool(
                     "find_code_reductions",
@@ -295,7 +463,8 @@ def test_mcp_stdio_end_to_end_all_tools():
                     {
                         "file_path": "tests/fixtures/sample_formatter.py",
                         "function_name": "summarize_names",
-                        "sample_args": [["Alice", " Bob "]],
+                        "sample_args": [["Alice", " Bob ", ""]],
+                        "run_sample": True,
                     },
                 )
                 d12 = _parse_tool_result(r12)
@@ -303,7 +472,14 @@ def test_mcp_stdio_end_to_end_all_tools():
                 assert "ordered list" in next(
                     v["plain_type"] for v in d12["variables_glossary"] if v["name"] == "names"
                 )
-                assert "'Alice, Bob'" in (d12["sample_run_summary"] or "")
+                assert "'Alice, Bob, '" in (d12["sample_run_summary"] or "")
+                assert any("blank entries should be kept or filtered" in note for note in d12["sample_observations"])
+                loop_step = next(step for step in d12["steps"] if step["line"] == 9)
+                append_step = next(step for step in d12["steps"] if step["line"] == 10)
+                assert len([change for change in loop_step["data_changes"] if "`name` now holds" in change]) == 3
+                assert len([change for change in append_step["data_changes"] if "`items` now holds" in change]) == 3
+                assert "Repeat the indented steps" in loop_step["plain_english"]
+                assert "Remove spaces" in append_step["plain_english"]
 
                 # 13. Verify explain_simply MCP prompt
                 prompts_res = await session.list_prompts()
@@ -313,6 +489,18 @@ def test_mcp_stdio_end_to_end_all_tools():
                     {"file_path": SAMPLE_SERVICE, "function_name": "summarize_names"},
                 )
                 assert len(prompt_res.messages) > 0
+                assert any(p.name == "teach_code_change" for p in prompts_res.prompts)
+                change_prompt = await session.get_prompt(
+                    "teach_code_change",
+                    {
+                        "problem_statement": "Explain this bug fix to a beginner.",
+                        "files_changed": "src/example.py",
+                        "checks_run": "pytest passed",
+                    },
+                )
+                change_prompt_text = "\n".join(m.content.text for m in change_prompt.messages if hasattr(m.content, "text"))
+                assert "SDLC" in change_prompt_text
+                assert "check actually run" in change_prompt_text
 
                 # 14. generate_flow_diagram (flowchart + sequence)
                 r14a = await session.call_tool(
@@ -400,8 +588,11 @@ def test_mcp_stdio_end_to_end_all_tools():
                 # 22. Verify MCP Resources
                 res_list = await session.list_resources()
                 assert any(str(r.uri) == "codeanalyser://project-map" for r in res_list.resources)
+                assert any(str(r.uri) == "codeanalyser://teaching-guide" for r in res_list.resources)
                 pm_res = await session.read_resource("codeanalyser://project-map")
                 assert len(pm_res.contents) > 0
+                guide_res = await session.read_resource("codeanalyser://teaching-guide")
+                assert "any MCP host LLM" in guide_res.contents[0].text
 
                 # 23. set_project_root dynamic switching
                 r_set = await session.call_tool(

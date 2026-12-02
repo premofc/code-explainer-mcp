@@ -30,6 +30,7 @@ from server.models import (
     SymbolInfo,
 )
 from server.mcp_tools.add_error_handling import _add_error_handling
+from server.mcp_tools.walkthrough_function import build_walkthrough
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -65,6 +66,46 @@ def test_explain_class_not_found():
     result = explain_class(SERVICE, "NonExistentClass", root=FIXTURES)
     assert isinstance(result, AnalyzerError)
     assert result.error == "class_not_found"
+
+
+def test_beginner_walkthrough_attributes_changes_to_cause_and_keeps_loop_iterations():
+    result = build_walkthrough(
+        "tests/fixtures/sample_formatter.py",
+        "summarize_names",
+        sample_args=[["Alice", " Bob ", "", "Cara"]],
+        run_sample=True,
+        root=ROOT,
+    )
+    assert not isinstance(result, AnalyzerError)
+
+    steps = {step.line: step for step in result.steps}
+    assert "`items` now holds []" in (steps[8].data_change or "")
+    assert not any("names now holds" in change for change in steps[8].data_changes)
+    assert [change for change in steps[9].data_changes if "`name` now holds" in change] == [
+        "`name` now holds 'Alice' (text; 5 characters).",
+        "`name` now holds ' Bob ' (text; 5 characters).",
+        "`name` now holds '' (text; 0 characters).",
+        "`name` now holds 'Cara' (text; 4 characters).",
+    ]
+    assert [change for change in steps[10].data_changes if "`items` now holds" in change] == [
+        "`items` now holds ['Alice'] (ordered list; 1 item).",
+        "`items` now holds ['Alice', 'Bob'] (ordered list; 2 items).",
+        "`items` now holds ['Alice', 'Bob', ''] (ordered list; 3 items).",
+        "`items` now holds ['Alice', 'Bob', '', 'Cara'] (ordered list; 4 items).",
+    ]
+    glossary = {item.name: item for item in result.variables_glossary}
+    assert glossary["name"].plain_type == "text (a string)"
+    assert "current item" in glossary["name"].role_in_function
+    assert "Repeat the indented steps" in steps[9].plain_english
+    assert "Remove spaces" in steps[10].plain_english
+    assert "Combine the values" in steps[11].plain_english
+    assert any("empty or whitespace-only text" in note for note in result.sample_observations)
+    assert any("should be kept or filtered" in note for note in result.sample_observations)
+
+    helper_purposes = {item.qualified_name.rsplit(".", 1)[-1]: item.purpose for item in result.subfunction_journey}
+    assert "Adds one item" in helper_purposes["append"]
+    assert "Removes whitespace" in helper_purposes["strip"]
+    assert "Combines text items" in helper_purposes["join"]
 
 
 def test_explain_class_dataclass_and_init(tmp_path):

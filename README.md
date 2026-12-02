@@ -5,10 +5,10 @@ An MCP server that extracts **deterministic facts, semantic types, execution tra
 ## Architecture
 
 ```
-Your code → MCP (ast + Jedi + tree-sitter + SQLite + sandboxed tracer) → structured facts → LLM → plain-English explanation
+Your code → MCP (AST + Jedi + tree-sitter + SQLite + optional subprocess trace) → structured facts → LLM → plain-English explanation
 ```
 
-The MCP server does **not** call any LLM. It extracts deterministic facts, type/definition resolution, and sandboxed sample traces, and exposes them via **21 MCP tools**, **2 MCP resources**, and the **`explain_simply` prompt**.
+The MCP server does **not** call any LLM. It extracts deterministic facts, type/definition resolution, and optional sample traces, and exposes them via **21 MCP tools**, **3 MCP resources**, and **2 teaching prompts**. The `teach_code_change` prompt gives any compatible MCP host LLM a plan → implement → verify → explain learning cycle.
 
 ---
 
@@ -17,7 +17,7 @@ The MCP server does **not** call any LLM. It extracts deterministic facts, type/
 ### Core Code Understanding
 | Tool | Purpose |
 |------|---------|
-| `walkthrough_function` | Beginner-friendly end-to-end story: business use case, callers, plain-English variable glossary, full sub-function journey, and live sample dry-run |
+| `walkthrough_function` | Beginner-friendly function story with plain-language variables, line-by-line behavior, loop changes, common method explanations, and an optional trusted-code sample trace |
 | `explain_function` | Signature, line-by-line AST breakdown (`block_context`, `block_depth`, `is_await`), external calls, callers, and simplification hints |
 | `explain_line` | Minute-level single-line breakdown: enclosing scope, sub-expression anatomy, variable lineage, and side effects |
 | `explain_class` | Bases, decorators (`@dataclass`, Pydantic, `Protocol`), attributes, methods, `__init__` DI dependencies, and callers |
@@ -28,7 +28,7 @@ The MCP server does **not** call any LLM. It extracts deterministic facts, type/
 | Tool | Purpose |
 |------|---------|
 | `analyze_data_flow` | Tracks every variable inside a function from initialization through mutations (`.append`, `.insert`, subscript writes) to `return` |
-| `trace_function_with_sample` | Runs a function in an isolated 5s-timeout subprocess with `sys.settrace`, auto-synthesized/custom sample args, and `MagicMock` stubs for missing deps |
+| `trace_function_with_sample` | Runs trusted code in a subprocess with a 5s timeout; supports configured mock return values/errors and reports mock calls, while clearly marking simulated behavior |
 | `get_execution_flow` | Heuristic cross-file call chain tracer (unwraps `asyncio.to_thread` / `run_in_executor` and tracks local variable types) |
 | `explain_api_endpoint` | Traces FastAPI/APIRouter endpoints, unwraps `Depends(...)` chains, and extracts params, response model, and status codes |
 | `generate_flow_diagram` | Generates deterministic Mermaid `flowchart TD` (branches/loops/returns) or `sequenceDiagram` (cross-file calls) |
@@ -60,10 +60,25 @@ The MCP server does **not** call any LLM. It extracts deterministic facts, type/
   - `codeanalyser://file/{file_path}` — Structured JSON summary of a Python file
 - **Prompt**:
   - `explain_simply` — Guides the host LLM to explain a function or file in beginner-friendly, non-technical language with sample data and full sub-function flow.
+  - `teach_code_change` — Guides any connected LLM through the learner-facing cycle: goal, plan, changed files, problem solved, actual checks, SDLC stage, and a practice concept.
+- **Teaching resource**: `codeanalyser://teaching-guide` — Cross-client guidance for using these tools and explaining code changes accurately.
+
+For setup and client-independent usage guidance, see [MCP_CLIENT_GUIDE.md](MCP_CLIENT_GUIDE.md). MCP makes prompts, resources, and tools available to a connected client; the client or host LLM still decides whether to use them.
 
 ---
 
 ## Configuration & Transports
+
+### Connect to Codex
+
+From PowerShell, register the local stdio server with Codex:
+
+```powershell
+codex mcp add --env CODEANALYSER_ROOT=C:\codeanalyser-mcp codeanalyser -- uv --directory C:\codeanalyser-mcp run codeanalyser-mcp
+codex mcp list
+```
+
+Restart or reload Codex after adding the server. The MCP process runs locally on your computer and analyzes the configured project root. To analyze another repository, set `CODEANALYSER_ROOT` to that repository and add it to `CODEANALYSER_ALLOWED_ROOTS` if you want to use the `project_root` override. See [AGENTS.md](AGENTS.md) for the beginner-focused tool selection guidance Codex should follow.
 
 ### Environment Variables
 - `CODEANALYSER_ROOT` — Primary project root (default: current working directory).
@@ -80,6 +95,8 @@ uv run codeanalyser-mcp              # stdio transport (default)
 uv run codeanalyser-mcp --transport streamable-http --host 127.0.0.1 --port 8000
 ```
 
+The HTTP transport does not provide authentication. Keep it on loopback or place it behind an authenticated gateway before allowing remote access. Sample tracing executes project code in a subprocess; it is not an OS security sandbox, so do not use it as a hosted service for untrusted repositories without adding process isolation.
+
 ---
 
 ## Project Structure
@@ -88,7 +105,7 @@ uv run codeanalyser-mcp --transport streamable-http --host 127.0.0.1 --port 8000
 src/server/
   __init__.py                        # create_server(), MCP resources/prompts, main()
   analyzer.py                        # core AST analyzer, caching, data flow, line explain
-  models.py                          # Pydantic schemas for all 20 tools
+  models.py                          # Pydantic schemas for the tools
   analyzers/
     sqlite_index.py                  # incremental temp-dir SQLite symbol & call-graph index
     semantic_resolver.py             # Jedi type inference & go-to-definition
@@ -102,13 +119,13 @@ src/server/
   common/
     logger.py                        # stderr logger setup
     security.py                      # path sandboxing & multi-root validation
-  mcp_tools/                         # 20 MCP tool registrations
+  mcp_tools/                         # MCP tool registrations
 tests/
   fixtures/                          # sample Python fixtures
   test_analyzer.py                   # explain_function tests
   test_tools.py                      # analyze_file, explain_symbol, get_execution_flow tests
   test_error_handling.py             # add_error_handling tests
   test_new_tools.py                  # explain_class, get_project_map, constants/error-style tests
-  test_mcp_e2e.py                    # live MCP stdio E2E test for all 20 tools, resources & prompt
+  test_mcp_e2e.py                    # live MCP stdio E2E test for tools, resources & prompt
 .github/workflows/ci.yml             # GitHub Actions pytest workflow
 ```

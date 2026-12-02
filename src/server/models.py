@@ -219,6 +219,7 @@ class AnalyzerError(BaseModel):
         "max_depth_exceeded",
         "line_out_of_range",
         "execution_error",
+        "invalid_mock_config",
     ]
     message: str
     detail: str | None = None
@@ -450,6 +451,13 @@ class ClassExplanation(BaseModel):
         description="Places in the project that instantiate or reference this class.",
     )
     source: str = Field(description="The exact source text of the class definition.")
+    teaching_guidelines: str = Field(
+        default=(
+            "For a beginner, explain the class as a role in the program, using its docstring and callers as evidence. "
+            "Describe each method by its job, inputs, and returned result; translate types and framework terms into everyday language. "
+            "Explain how this class collaborates with its callers and dependencies. Distinguish static facts from behavior that was not executed."
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -587,7 +595,7 @@ class VariableSnapshot(BaseModel):
 
 
 class TraceLineEvent(BaseModel):
-    """One executed line recorded by the sandboxed sample tracer."""
+    """One line event recorded by the sample tracer; Python reports it before the line executes."""
 
     step_index: int
     line: int
@@ -606,7 +614,34 @@ class FunctionTraceResult(BaseModel):
     class_name: str | None = None
     sample_args_used: list[str] = Field(default_factory=list)
     sample_kwargs_used: dict[str, str] = Field(default_factory=dict)
-    mocked_modules: list[str] = Field(default_factory=list)
+    mocked_modules: list[str] = Field(
+        default_factory=list,
+        description="Modules replaced or made available as mocks during this sample run.",
+    )
+    mock_modules_used: list[str] = Field(
+        default_factory=list,
+        description="Mocked module names that the target actually imported during this run.",
+    )
+    automatically_mocked_modules: list[str] = Field(
+        default_factory=list,
+        description="Missing modules substituted automatically after a ModuleNotFoundError in the analyzed module.",
+    )
+    mocked_calls: list[str] = Field(
+        default_factory=list,
+        description="Recorded calls made to mock modules, including their arguments.",
+    )
+    mock_behavior_summaries: list[str] = Field(
+        default_factory=list,
+        description="Configured return values or exceptions applied to mock targets.",
+    )
+    uninvoked_mock_behaviors: list[str] = Field(
+        default_factory=list,
+        description="Configured mock targets that were not called during this sample.",
+    )
+    mocking_notes: list[str] = Field(
+        default_factory=list,
+        description="Plain-language limits and interpretation notes for mocked execution.",
+    )
     steps: list[TraceLineEvent] = Field(default_factory=list)
     return_type: str | None = None
     return_value_preview: str | None = None
@@ -679,6 +714,10 @@ class WalkthroughStep(BaseModel):
     line: int
     plain_english: str
     data_change: str | None = None
+    data_changes: list[str] = Field(
+        default_factory=list,
+        description="All observed value changes caused by this source line, including repeated loop iterations.",
+    )
 
 
 class FunctionWalkthrough(BaseModel):
@@ -699,12 +738,18 @@ class FunctionWalkthrough(BaseModel):
     subfunction_journey: list[SubfunctionStep] = Field(default_factory=list)
     sample_run_summary: str | None = None
     sample_trace: FunctionTraceResult | None = None
+    sample_observations: list[str] = Field(
+        default_factory=list,
+        description="Notable edge cases present in the sample input and observed sample result.",
+    )
     teaching_guidelines: str = Field(
         default=(
-            "Explain this to someone with basic or no coding background. "
-            "Avoid Python jargon (say 'ordered list of items' instead of 'list[re.Match]', "
-            "'key-value lookup' instead of 'dict'). Walk through the concrete sample input, "
-            "follow every sub-function in subfunction_journey, and show the final output."
+            "Teach this to someone with basic or no coding background. Define programming terms in plain language. "
+            "Use sample_trace as an execution timeline: a line event records values before that line runs, and "
+            "data_changes are attributed to the line that caused them. Show repeated loop changes in order. "
+            "Explain helper methods, follow project sub-functions, show the final output, and mention important "
+            "sample_observations and uncertainty. When mocks appear, name the mocked dependency, explain its configured behavior and recorded calls, flag any uninvoked mock target, and state that no real service behavior was verified. If code was changed, explain the goal, plan, files and behavior changed, "
+            "the problem solved, checks run, and what the learner should remember."
         )
     )
 

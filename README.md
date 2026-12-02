@@ -8,11 +8,11 @@ An MCP server that extracts **deterministic facts, semantic types, execution tra
 Your code → MCP (ast + Jedi + tree-sitter + SQLite + sandboxed tracer) → structured facts → LLM → plain-English explanation
 ```
 
-The MCP server does **not** call any LLM. It extracts deterministic facts, type/definition resolution, and sandboxed sample traces, and exposes them via **20 MCP tools**, **2 MCP resources**, and the **`explain_simply` prompt**.
+The MCP server does **not** call any LLM. It extracts deterministic facts, type/definition resolution, and sandboxed sample traces, and exposes them via **21 MCP tools**, **2 MCP resources**, and the **`explain_simply` prompt**.
 
 ---
 
-## Tools (20)
+## Tools (21)
 
 ### Core Code Understanding
 | Tool | Purpose |
@@ -41,6 +41,7 @@ The MCP server does **not** call any LLM. It extracts deterministic facts, type/
 | `search_codebase_concept` | Cross-file search by class, function, route, decorator, base class, or text pattern |
 | `get_project_map` | Full file catalog, architecture summary, internal/external dependency breakdown, and missing internal imports |
 | `get_repo_map_compact` | Token-budgeted PageRank skeleton backed by the incremental SQLite symbol & call-graph index |
+| `set_project_root` | Dynamically switches the active project root at runtime when moving to a different repository |
 | `explain_git_history` | Recent `git log` commits for a file or function paired with caller blast radius |
 
 ### Refactoring, Error Handling & Testing
@@ -67,6 +68,7 @@ The MCP server does **not** call any LLM. It extracts deterministic facts, type/
 ### Environment Variables
 - `CODEANALYSER_ROOT` — Primary project root (default: current working directory).
 - `CODEANALYSER_ALLOWED_ROOTS` — Additional allowed roots (`;`, `:`, or `,`-separated) when passing `project_root` overrides.
+- `CODEANALYSER_ALLOW_DYNAMIC_ROOT` — `1` (default, allows `set_project_root` / `project_root` switching) or `0` (strictly locks to `CODEANALYSER_ROOT` / `CODEANALYSER_ALLOWED_ROOTS`).
 - `CODEANALYSER_LOG_LEVEL` — `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` (default: `INFO`, logs to `stderr`).
 - `CODEANALYSER_TRANSPORT` — `stdio` (default) or `streamable-http`.
 

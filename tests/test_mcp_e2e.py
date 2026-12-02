@@ -160,13 +160,17 @@ def test_mcp_stdio_end_to_end_all_tools():
                     "resolve_symbol_semantically",
                     "analyze_broken_file",
                     "get_repo_map_compact",
+                    "set_project_root",
                 }
                 assert expected == tool_names
 
-                # Verify read_only_hint annotation is set on all tools
+                # Verify read_only_hint annotation is set on all analysis tools
                 for t in tools_res.tools:
                     assert t.annotations is not None
-                    assert t.annotations.read_only_hint is True
+                    if t.name == "set_project_root":
+                        assert t.annotations.read_only_hint is False
+                    else:
+                        assert t.annotations.read_only_hint is True
 
                 # 1. explain_function
                 r1 = await session.call_tool(
@@ -399,7 +403,23 @@ def test_mcp_stdio_end_to_end_all_tools():
                 pm_res = await session.read_resource("codeanalyser://project-map")
                 assert len(pm_res.contents) > 0
 
-                # 23. Error case over MCP wire
+                # 23. set_project_root dynamic switching
+                r_set = await session.call_tool(
+                    "set_project_root",
+                    {"path": str(ROOT / "tests" / "fixtures")},
+                )
+                d_set = _parse_tool_result(r_set)
+                assert d_set["active_root"].endswith("fixtures")
+                r_rel = await session.call_tool(
+                    "analyze_file",
+                    {"file_path": "sample_formatter.py"},
+                )
+                d_rel = _parse_tool_result(r_rel)
+                assert d_rel["file"] == "sample_formatter.py"
+                # Restore root
+                await session.call_tool("set_project_root", {"path": str(ROOT)})
+
+                # 24. Error case over MCP wire
                 r_err = await session.call_tool(
                     "explain_function",
                     {"file_path": "tests/fixtures/does_not_exist.py", "function_name": "foo"},

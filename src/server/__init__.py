@@ -37,6 +37,7 @@ from .mcp_tools import (
     register_get_repo_map_compact,
     register_resolve_symbol_semantically,
     register_search_codebase_concept,
+    register_set_project_root,
     register_trace_function_with_sample,
     register_walkthrough_function,
 )
@@ -70,6 +71,7 @@ def create_server() -> MCPServer:
     register_resolve_symbol_semantically(server)
     register_analyze_broken_file(server)
     register_get_repo_map_compact(server)
+    register_set_project_root(server)
 
     @server.resource(
         "codeanalyser://project-map",
@@ -108,7 +110,7 @@ def create_server() -> MCPServer:
             "4. Walk through a concrete sample input and trace the full journey through every sub-function called, showing the final output."
         )
 
-    logger.info("All 20 tools, 2 resources, and explain_simply prompt registered")
+    logger.info("All 21 tools, 2 resources, and explain_simply prompt registered")
     return server
 
 
@@ -165,6 +167,7 @@ __all__ = [
     "register_get_repo_map_compact",
     "register_resolve_symbol_semantically",
     "register_search_codebase_concept",
+    "register_set_project_root",
     "register_trace_function_with_sample",
     "register_walkthrough_function",
 ]

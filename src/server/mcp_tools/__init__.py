@@ -22,6 +22,7 @@ from .get_project_map import register as register_get_project_map
 from .get_repo_map_compact import register as register_get_repo_map_compact
 from .resolve_symbol_semantically import register as register_resolve_symbol_semantically
 from .search_codebase_concept import register as register_search_codebase_concept
+from .set_project_root import register as register_set_project_root
 from .trace_function_with_sample import register as register_trace_function_with_sample
 from .walkthrough_function import register as register_walkthrough_function
 
@@ -44,6 +45,7 @@ __all__ = [
     "register_get_repo_map_compact",
     "register_resolve_symbol_semantically",
     "register_search_codebase_concept",
+    "register_set_project_root",
     "register_trace_function_with_sample",
     "register_walkthrough_function",
 ]

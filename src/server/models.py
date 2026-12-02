@@ -902,3 +902,16 @@ class CompactRepoMap(BaseModel):
     estimated_tokens: int
     ranked_files: list[RankedFileEntry] = Field(default_factory=list)
     compact_text: str
+
+
+# ---------------------------------------------------------------------------
+# set_project_root
+# ---------------------------------------------------------------------------
+
+
+class ProjectRootStatus(BaseModel):
+    """Result of dynamically switching the active project root."""
+
+    previous_root: str
+    active_root: str
+    message: str

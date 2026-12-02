@@ -13,10 +13,36 @@ from pathlib import Path
 
 ROOT_ENV_VAR = "CODEANALYSER_ROOT"
 ALLOWED_ROOTS_ENV_VAR = "CODEANALYSER_ALLOWED_ROOTS"
+ALLOW_DYNAMIC_ROOT_ENV_VAR = "CODEANALYSER_ALLOW_DYNAMIC_ROOT"
+
+_ACTIVE_ROOT: Path | None = None
 
 
 class PathError(Exception):
     """Raised when a requested path is outside the project root or invalid."""
+
+
+def is_dynamic_root_allowed() -> bool:
+    """Return True unless dynamic root switching is explicitly disabled."""
+    val = os.environ.get(ALLOW_DYNAMIC_ROOT_ENV_VAR, "1").strip().lower()
+    return val not in ("0", "false", "no", "off")
+
+
+def set_active_root(path: str) -> tuple[Path, Path]:
+    """Switch the active project root dynamically and return (previous_root, new_root)."""
+    global _ACTIVE_ROOT
+    if not is_dynamic_root_allowed():
+        raise PathError(
+            f"Dynamic root switching is disabled ({ALLOW_DYNAMIC_ROOT_ENV_VAR}=0)"
+        )
+    if not path or not path.strip():
+        raise PathError("project_root path is empty")
+    cand = Path(path).expanduser().resolve()
+    if not cand.is_dir():
+        raise PathError(f"Directory does not exist: {path!r}")
+    prev = get_project_root()
+    _ACTIVE_ROOT = cand
+    return prev, cand
 
 
 def _parse_allowed_roots(base_root: Path) -> list[Path]:
@@ -45,13 +71,16 @@ def get_allowed_roots() -> list[Path]:
 
 def get_project_root(override: str | None = None) -> Path:
     """Return the configured project root as an absolute, resolved path."""
-    env_root = os.environ.get(ROOT_ENV_VAR)
-    if env_root:
-        base_root = Path(env_root).expanduser().resolve()
-        if not base_root.is_dir():
-            raise PathError(f"{ROOT_ENV_VAR}={env_root!r} is not an existing directory")
+    if _ACTIVE_ROOT is not None and _ACTIVE_ROOT.is_dir():
+        base_root = _ACTIVE_ROOT
     else:
-        base_root = Path.cwd().resolve()
+        env_root = os.environ.get(ROOT_ENV_VAR)
+        if env_root:
+            base_root = Path(env_root).expanduser().resolve()
+            if not base_root.is_dir():
+                raise PathError(f"{ROOT_ENV_VAR}={env_root!r} is not an existing directory")
+        else:
+            base_root = Path.cwd().resolve()
 
     if not override:
         return base_root
@@ -59,6 +88,9 @@ def get_project_root(override: str | None = None) -> Path:
     cand = Path(override).expanduser().resolve()
     if not cand.is_dir():
         raise PathError(f"project_root {override!r} is not an existing directory")
+
+    if is_dynamic_root_allowed():
+        return cand
 
     allowed = _parse_allowed_roots(base_root)
     if any(cand.is_relative_to(r) for r in allowed):

@@ -202,6 +202,28 @@ def _length(val):
         return len(val)
     return None
 
+class _BoundedCapture:
+    def __init__(self, limit):
+        self.limit = limit
+        self.parts = []
+        self.size = 0
+        self.truncated = False
+    def write(self, value):
+        text = str(value)
+        available = self.limit - self.size
+        if available > 0:
+            self.parts.append(text[:available])
+            self.size += min(len(text), available)
+        if len(text) > available:
+            self.truncated = True
+        return len(text)
+    def flush(self):
+        pass
+    def isatty(self):
+        return False
+    def getvalue(self):
+        return "".join(self.parts)
+
 steps = []
 prev_locals = {}
 total_steps = 0
@@ -264,6 +286,11 @@ def _tracer(frame, event, arg):
 import asyncio
 import inspect
 
+_original_stdout = sys.stdout
+_original_stderr = sys.stderr
+_program_output = _BoundedCapture(8192)
+sys.stdout = _program_output
+sys.stderr = _program_output
 sys.settrace(_tracer)
 try:
     res = target_fn(*sample_args, **sample_kwargs)
@@ -275,6 +302,8 @@ except Exception as exc:
     exc_text = f"{type(exc).__name__}: {exc}"
 finally:
     sys.settrace(None)
+    sys.stdout = _original_stdout
+    sys.stderr = _original_stderr
 
 mocked_calls = []
 for module_name in mocked_used:
@@ -330,6 +359,8 @@ print(json.dumps({
     "return_type": ret_type,
     "return_value_preview": ret_val,
     "exception": exc_text,
+    "program_output": _program_output.getvalue(),
+    "program_output_truncated": _program_output.truncated,
     "truncated": truncated,
     "total_steps_executed": total_steps,
 }))
@@ -448,6 +479,39 @@ def _validate_mock_modules(modules: list[str]) -> AnalyzerError | None:
     return None
 
 
+_MAX_SAMPLE_PAYLOAD_BYTES = 100_000
+
+
+def _validate_sample_payload(args: list[Any], kwargs: dict[str, Any]) -> AnalyzerError | None:
+    """Keep tool-provided sample data bounded before launching the trace process."""
+    try:
+        encoded = json.dumps({"args": args, "kwargs": kwargs})
+    except (TypeError, ValueError) as exc:
+        return AnalyzerError(error="invalid_sample_input", message=f"Sample inputs must be JSON values: {exc}")
+    if len(encoded.encode("utf-8")) > _MAX_SAMPLE_PAYLOAD_BYTES:
+        return AnalyzerError(
+            error="invalid_sample_input",
+            message=f"Sample inputs exceed {_MAX_SAMPLE_PAYLOAD_BYTES} bytes.",
+        )
+    return None
+
+
+def _trace_environment(*, inherit_environment: bool) -> dict[str, str]:
+    """Build a predictable child environment, exposing server variables only by explicit opt-in."""
+    if inherit_environment:
+        environment = dict(os.environ)
+    else:
+        allowed_names = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"}
+        environment = {
+            name: value
+            for name, value in os.environ.items()
+            if name.upper() in allowed_names
+        }
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    environment["PYTHONNOUSERSITE"] = "1"
+    return environment
+
+
 def trace_function_with_sample(
     file_path: str,
     function_name: str,
@@ -458,6 +522,7 @@ def trace_function_with_sample(
     mock_modules: list[str] | None = None,
     mock_behaviors: dict[str, dict[str, Any]] | None = None,
     max_steps: int = 100,
+    inherit_environment: bool = False,
     root: Path | None = None,
     scope_dir: str | None = None,
     project_root_override: str | None = None,
@@ -485,6 +550,8 @@ def trace_function_with_sample(
     module_error = _validate_mock_modules(effective_mock_modules)
     if module_error is not None:
         return module_error
+    if not isinstance(inherit_environment, bool):
+        return AnalyzerError(error="invalid_sample_input", message="inherit_environment must be true or false.")
     rel = str(resolved.relative_to(project_root)).replace("\\", "/")
 
     # Synthesize sample_args / sample_kwargs if caller didn't provide them
@@ -496,6 +563,10 @@ def trace_function_with_sample(
         for p in params:
             if p.default is None:
                 args_to_use.append(_synthesize_sample_value(p.annotation, p.default))
+
+    sample_error = _validate_sample_payload(args_to_use, kwargs_to_use)
+    if sample_error is not None:
+        return sample_error
 
     sys_paths = [str(project_root), str(resolved.parent)]
     if scope_dir:
@@ -526,7 +597,7 @@ def trace_function_with_sample(
             text=True,
             timeout=5,
             cwd=str(project_root),
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            env=_trace_environment(inherit_environment=inherit_environment),
         )
     except subprocess.TimeoutExpired:
         return AnalyzerError(
@@ -582,12 +653,15 @@ def trace_function_with_sample(
         automatically_mocked_modules=out.get("automatically_mocked_modules", []),
         mocked_calls=out.get("mocked_calls", []),
         mock_behavior_summaries=out.get("mock_behavior_summaries", []),
+        inherits_environment=inherit_environment,
         uninvoked_mock_behaviors=out.get("uninvoked_mock_behaviors", []),
         mocking_notes=out.get("mocking_notes", []),
         steps=steps,
         return_type=out.get("return_type"),
         return_value_preview=out.get("return_value_preview"),
         exception=out.get("exception"),
+        program_output=out.get("program_output", ""),
+        program_output_truncated=out.get("program_output_truncated", False),
         truncated=out.get("truncated", False),
         total_steps_executed=out.get("total_steps_executed", len(steps)),
     )
@@ -600,7 +674,7 @@ def register(server: MCPServer) -> None:
         name="trace_function_with_sample",
         title="Dry-run a function with sample/mocked data and trace every line",
         description=(
-            "Run a Python function in a separate subprocess with sample inputs. This has a timeout but is NOT a security sandbox; the code may still access files, environment variables, or network resources. Only trace trusted code. "
+            "Run a Python function in a separate subprocess with sample inputs. By default, the child receives a reduced environment and does not inherit application secrets; set inherit_environment=true only for trusted code that needs them. This has a timeout but is NOT a security sandbox; code may still access files or the network. Only trace code you trust. "
             "(auto-synthesized or caller-provided) and automatic unittest.mock "
             "stubbing for missing/external dependencies. Captures values at line events, which occur before a line runs; walkthrough_function aligns observed changes with the line that caused them.\n\n"
             "Args:\n"
@@ -612,6 +686,7 @@ def register(server: MCPServer) -> None:
             "  mock_modules: Optional list of module names to replace with mocks, even if installed.\n"
             "  mock_behaviors: Optional map from dotted mock target to {return_value: JSON value} or {raise: {type, message}}. Its top-level module is automatically mocked. Example: {'learning_gateway.gateway.charge': {'return_value': {'status': 'approved', 'receipt_id': 'R-42'}}}. Mock results are simulated; imported mocks, calls, arguments, and configured results are reported.\n"
             "  max_steps: Max traced line events to return (default 100, max 300).\n"
+            "  inherit_environment: Whether to expose the MCP server's environment variables to the trace (default false; only enable for trusted code).\n"
             "  scope_dir: Optional subproject directory.\n"
             "  project_root: Optional root override (must be in allowed roots)."
         ),
@@ -631,6 +706,7 @@ def register(server: MCPServer) -> None:
         mock_modules: list[str] | None = None,
         mock_behaviors: dict[str, dict[str, Any]] | None = None,
         max_steps: int = 100,
+        inherit_environment: bool = False,
         scope_dir: str | None = None,
         project_root: str | None = None,
     ) -> FunctionTraceResult | AnalyzerError:
@@ -646,6 +722,7 @@ def register(server: MCPServer) -> None:
                 mock_modules=mock_modules,
                 mock_behaviors=mock_behaviors,
                 max_steps=max_steps,
+                inherit_environment=inherit_environment,
                 scope_dir=scope_dir,
                 project_root_override=project_root,
             )

@@ -124,6 +124,7 @@ def test_mcp_stdio_end_to_end_all_tools(tmp_path: Path):
         env = os.environ.copy()
         env["CODEANALYSER_ROOT"] = str(ROOT)
         env["CODEANALYSER_LOG_LEVEL"] = "WARNING"
+        env["CODEANALYSER_TRACE_TEST_SECRET"] = "mcp-secret-test-only"
         env["PYTHONPATH"] = str(ROOT / "src")
 
         server_params = StdioServerParameters(
@@ -369,6 +370,65 @@ def test_mcp_stdio_end_to_end_all_tools(tmp_path: Path):
                 assert any("configured sequence" in item for item in d10k["mock_behavior_summaries"])
                 assert len([call for call in d10k["mocked_calls"] if "gateway.charge" in call]) == 2
 
+                environment_probe = tmp_path / "environment_probe.py"
+                environment_probe.write_text(
+                    "import os\n\n"
+                    "def read_probe():\n"
+                    "    return os.getenv('CODEANALYSER_TRACE_TEST_SECRET', 'missing')\n",
+                    encoding="utf-8",
+                )
+                isolated = _parse_tool_result(await session.call_tool(
+                    "trace_function_with_sample",
+                    {
+                        "file_path": "environment_probe.py",
+                        "function_name": "read_probe",
+                        "project_root": str(tmp_path),
+                    },
+                ))
+                assert isolated["return_value_preview"] == "'missing'"
+                assert isolated["inherits_environment"] is False
+                inherited = _parse_tool_result(await session.call_tool(
+                    "trace_function_with_sample",
+                    {
+                        "file_path": "environment_probe.py",
+                        "function_name": "read_probe",
+                        "inherit_environment": True,
+                        "project_root": str(tmp_path),
+                    },
+                ))
+                assert inherited["return_value_preview"] == "'mcp-secret-test-only'"
+                assert inherited["inherits_environment"] is True
+
+                noisy_file = tmp_path / "noisy.py"
+                noisy_file.write_text(
+                    "def noisy():\n"
+                    "    print('x' * 12000)\n"
+                    "    return 'done'\n",
+                    encoding="utf-8",
+                )
+                bounded_output = _parse_tool_result(await session.call_tool(
+                    "trace_function_with_sample",
+                    {
+                        "file_path": "noisy.py",
+                        "function_name": "noisy",
+                        "project_root": str(tmp_path),
+                    },
+                ))
+                assert bounded_output["return_value_preview"] == "'done'"
+                assert len(bounded_output["program_output"]) == 8192
+                assert bounded_output["program_output_truncated"] is True
+
+                oversized_input = _parse_tool_result(await session.call_tool(
+                    "trace_function_with_sample",
+                    {
+                        "file_path": "noisy.py",
+                        "function_name": "noisy",
+                        "sample_args": ["x" * 100001],
+                        "project_root": str(tmp_path),
+                    },
+                ))
+                assert oversized_input["error"] == "invalid_sample_input"
+
                 r10f = await session.call_tool(
                     "walkthrough_function",
                     {
@@ -530,6 +590,22 @@ def test_mcp_stdio_end_to_end_all_tools(tmp_path: Path):
                 assert len([change for change in append_step["data_changes"] if "`items` now holds" in change]) == 3
                 assert "Repeat the indented steps" in loop_step["plain_english"]
                 assert "Remove spaces" in append_step["plain_english"]
+
+                r12b = await session.call_tool(
+                    "walkthrough_function",
+                    {
+                        "file_path": "tests/fixtures/teaching_edge_cases.py",
+                        "function_name": "positive_total",
+                        "sample_args": [[-2, 3]],
+                        "run_sample": True,
+                    },
+                )
+                d12b = _parse_tool_result(r12b)
+                assert "returned 3" in d12b["sample_run_summary"]
+                assert any("number is less than 0" in step["plain_english"] for step in d12b["steps"])
+                assert any("Skip the remaining steps" in step["plain_english"] for step in d12b["steps"])
+                loop_changes = next(step["data_changes"] for step in d12b["steps"] if "Repeat the indented steps" in step["plain_english"])
+                assert any("number` now holds -2" in change for change in loop_changes)
 
                 # 13. Verify explain_simply MCP prompt
                 prompts_res = await session.list_prompts()

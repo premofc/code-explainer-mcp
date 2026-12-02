@@ -220,6 +220,7 @@ class AnalyzerError(BaseModel):
         "line_out_of_range",
         "execution_error",
         "invalid_mock_config",
+        "invalid_sample_input",
     ]
     message: str
     detail: str | None = None
@@ -641,6 +642,10 @@ class FunctionTraceResult(BaseModel):
         default_factory=list,
         description="Modules replaced or made available as mocks during this sample run.",
     )
+    inherits_environment: bool = Field(
+        default=False,
+        description="Whether the sample subprocess inherited the MCP server's environment variables.",
+    )
     mock_modules_used: list[str] = Field(
         default_factory=list,
         description="Mocked module names that the target actually imported during this run.",
@@ -668,6 +673,8 @@ class FunctionTraceResult(BaseModel):
     steps: list[TraceLineEvent] = Field(default_factory=list)
     return_type: str | None = None
     return_value_preview: str | None = None
+    program_output: str = Field(default="", description="Captured stdout/stderr from the sample, capped at 8 KiB.")
+    program_output_truncated: bool = False
     exception: str | None = None
     truncated: bool = False
     total_steps_executed: int = 0
@@ -772,7 +779,7 @@ class FunctionWalkthrough(BaseModel):
             "data_changes are attributed to the line that caused them. Show repeated loop changes in order. "
             "Explain helper methods, follow project sub-functions, show the final output, and mention important "
             "sample_observations and uncertainty. When mocks appear, name the mocked dependency, explain its configured behavior and recorded calls, flag any uninvoked mock target, and state that no real service behavior was verified. If code was changed, explain the goal, plan, files and behavior changed, "
-            "the problem solved, checks run, and what the learner should remember."
+            "the problem solved, checks run, and what the learner should remember. Explain captured program output when present and state if it was capped."
         )
     )
 

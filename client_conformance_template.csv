@@ -1,0 +1,1 @@
+client_id,model_id,client_version,run_date,case_id,guide_loaded,prompt_used,expected_tool,tool_called,grounding_score_0_to_2,beginner_clarity_0_to_2,unsupported_claim_count,notes

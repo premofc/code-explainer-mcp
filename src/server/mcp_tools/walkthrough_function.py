@@ -120,7 +120,54 @@ def _plain_expression(node: ast.AST) -> str:
             return f"{_plain_expression(node.args[0])} added to the end of {receiver}"
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         return f"{_plain_expression(node.left)} plus {_plain_expression(node.right)}"
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        return f"the remainder when {_plain_expression(node.left)} is divided by {_plain_expression(node.right)}"
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub):
+        return f"{_plain_expression(node.left)} minus {_plain_expression(node.right)}"
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+        return f"{_plain_expression(node.left)} multiplied by {_plain_expression(node.right)}"
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return f"the opposite of ({_plain_expression(node.operand)})"
     return f"the result of `{ast.unparse(node)}`"
+
+
+def _plain_condition(node: ast.AST) -> str:
+    """Translate common beginner condition expressions into readable questions."""
+    if isinstance(node, ast.Compare) and len(node.ops) == len(node.comparators) == 1:
+        left, op, right = node.left, node.ops[0], node.comparators[0]
+        if (
+            isinstance(left, ast.BinOp)
+            and isinstance(left.op, ast.Mod)
+            and isinstance(left.right, ast.Constant)
+            and left.right.value == 2
+            and isinstance(right, ast.Constant)
+            and right.value == 0
+        ):
+            if isinstance(op, ast.Eq):
+                return f"`{ast.unparse(left.left)}` is even"
+            if isinstance(op, ast.NotEq):
+                return f"`{ast.unparse(left.left)}` is odd"
+        comparisons = {
+            ast.Eq: "is equal to",
+            ast.NotEq: "is different from",
+            ast.Gt: "is greater than",
+            ast.GtE: "is at least",
+            ast.Lt: "is less than",
+            ast.LtE: "is at most",
+            ast.Is: "is",
+            ast.IsNot: "is not",
+            ast.In: "appears in",
+            ast.NotIn: "does not appear in",
+        }
+        for operator_type, words in comparisons.items():
+            if isinstance(op, operator_type):
+                return f"{_plain_expression(left)} {words} {_plain_expression(right)}"
+    if isinstance(node, ast.BoolOp):
+        glue = " and " if isinstance(node.op, ast.And) else " or "
+        return glue.join(f"({_plain_condition(value)})" for value in node.values)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return f"not ({_plain_condition(node.operand)})"
+    return f"`{ast.unparse(node)}` is true"
 
 
 def _plain_step_description(function_source: str, absolute_line: int, start_line: int, fallback: str) -> str:
@@ -137,6 +184,19 @@ def _plain_step_description(function_source: str, absolute_line: int, start_line
         return fallback
     if isinstance(stmt, ast.For) and isinstance(stmt.target, ast.Name):
         return f"Repeat the indented steps once for each value in `{ast.unparse(stmt.iter)}`, calling the current value `{stmt.target.id}`."
+    if isinstance(stmt, ast.If):
+        alternate = " Otherwise, follow the alternate path." if stmt.orelse else " Otherwise, skip this indented path."
+        return f"If {_plain_condition(stmt.test)}, follow this indented path.{alternate}"
+    if isinstance(stmt, ast.While):
+        return f"Repeat the indented steps as long as {_plain_condition(stmt.test)} remains true."
+    if isinstance(stmt, ast.Break):
+        return "Stop repeating the current loop."
+    if isinstance(stmt, ast.Continue):
+        return "Skip the remaining steps for this item and continue with the next loop item."
+    if isinstance(stmt, ast.Raise):
+        return "Raise an error here, which stops the normal path unless surrounding code handles it."
+    if isinstance(stmt, ast.Try):
+        return "Try these steps; if one raises a matching error, follow its recovery block instead."
     if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
         targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
         value = stmt.value
@@ -221,6 +281,7 @@ def build_walkthrough(
     mock_modules: list[str] | None = None,
     mock_behaviors: dict[str, dict[str, Any]] | None = None,
     run_sample: bool = False,
+    inherit_environment: bool = False,
     root: Path | None = None,
     scope_dir: str | None = None,
     project_root_override: str | None = None,
@@ -267,6 +328,7 @@ def build_walkthrough(
             sample_kwargs=sample_kwargs,
             mock_modules=mock_modules,
             mock_behaviors=mock_behaviors,
+            inherit_environment=inherit_environment,
             root=eff_root,
             scope_dir=scope_dir,
             project_root_override=project_root_override,
@@ -417,6 +479,18 @@ def build_walkthrough(
 
     sample_observations: list[str] = []
     if trace_res is not None:
+        if trace_res.program_output:
+            printed = trace_res.program_output[:500]
+            suffix = " (captured output was capped at 8 KiB)" if trace_res.program_output_truncated else ""
+            sample_observations.append(f"The sample printed: {printed!r}{suffix}")
+        if trace_res.inherits_environment:
+            sample_observations.append(
+                "This trace inherited the MCP server's environment variables. Use this only for trusted code because those variables may contain credentials."
+            )
+        else:
+            sample_observations.append(
+                "This trace used a reduced environment and did not inherit the MCP server's application environment variables."
+            )
         if trace_res.mocked_modules:
             sample_observations.extend(trace_res.mocking_notes)
         input_parameters = [p for p in ef.function.parameters if p.name not in ("self", "cls")]
@@ -475,6 +549,7 @@ def register(server: MCPServer) -> None:
             "  mock_modules: Optional external modules to replace during a trusted sample trace.\n"
             "  mock_behaviors: Optional dotted mock target behaviors; outputs are simulations, not real service responses.\n"
             "  run_sample: Whether to execute a sample trace (default False; enable only for trusted code).\n"
+            "  inherit_environment: Whether to pass server environment variables to the trace (default False).\n"
             "  scope_dir: Optional subproject directory.\n"
             "  project_root: Optional root override (must be in allowed roots)."
         ),
@@ -494,6 +569,7 @@ def register(server: MCPServer) -> None:
         mock_modules: list[str] | None = None,
         mock_behaviors: dict[str, dict[str, Any]] | None = None,
         run_sample: bool = False,
+        inherit_environment: bool = False,
         scope_dir: str | None = None,
         project_root: str | None = None,
     ) -> FunctionWalkthrough | AnalyzerError:
@@ -509,6 +585,7 @@ def register(server: MCPServer) -> None:
                 mock_modules=mock_modules,
                 mock_behaviors=mock_behaviors,
                 run_sample=run_sample,
+                inherit_environment=inherit_environment,
                 scope_dir=scope_dir,
                 project_root_override=project_root,
             )

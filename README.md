@@ -28,7 +28,7 @@ The MCP server does **not** call any LLM. It extracts deterministic facts, type/
 | Tool | Purpose |
 |------|---------|
 | `analyze_data_flow` | Tracks every variable inside a function from initialization through mutations (`.append`, `.insert`, subscript writes) to `return` |
-| `trace_function_with_sample` | Runs trusted Python code in a subprocess with a 5s timeout; supports sync/async mocks, sequential return values, and controlled errors, while clearly marking simulated behavior |
+| `trace_function_with_sample` | Runs trusted Python code in a subprocess with a 5s timeout, reduced environment by default, and capped printed output; supports sync/async mocks, ordered values, and controlled errors |
 | `get_execution_flow` | Heuristic cross-file call chain tracer (unwraps `asyncio.to_thread` / `run_in_executor` and tracks local variable types) |
 | `explain_api_endpoint` | Traces FastAPI/APIRouter endpoints, unwraps `Depends(...)` chains, and extracts params, response model, and status codes |
 | `generate_flow_diagram` | Generates deterministic Mermaid `flowchart TD` (branches/loops/returns) or `sequenceDiagram` (cross-file calls) |
@@ -66,7 +66,7 @@ The MCP server does **not** call any LLM. It extracts deterministic facts, type/
 
 For setup and client-independent usage guidance, see [MCP_CLIENT_GUIDE.md](MCP_CLIENT_GUIDE.md). MCP makes prompts, resources, and tools available to a connected client; the client or host LLM still decides whether to use them.
 
-This project currently analyzes Python. The host guidance is portable to any MCP-compatible LLM, but a client can ignore prompts/resources and behavior varies by model. [LEARNER_PILOT.md](LEARNER_PILOT.md) now includes a paired comparison protocol, balanced assignment generator, ready-made tasks, a score template, and a report script; learner benefit remains unmeasured until a pilot is run.
+This project currently analyzes Python. The host guidance is portable to any MCP-compatible LLM, but a client can ignore prompts/resources and behavior varies by model. [CLIENT_CONFORMANCE.md](CLIENT_CONFORMANCE.md) documents checks for actual clients. [LEARNER_PILOT.md](LEARNER_PILOT.md) includes a paired comparison protocol, balanced assignment generator, ready-made tasks, a score template, and a report script; learner benefit remains unmeasured until a pilot is run.
 
 ---
 
@@ -98,7 +98,7 @@ uv run codeanalyser-mcp              # stdio transport (default)
 uv run codeanalyser-mcp --transport streamable-http --host 127.0.0.1 --port 8000
 ```
 
-The HTTP transport does not provide authentication and is restricted to loopback bind addresses. Put an authenticated gateway in front of it for remote access. Sample tracing executes project code in a subprocess; it is not an OS security sandbox, so do not use it as a hosted service for untrusted repositories without adding process isolation.
+The HTTP transport does not provide authentication and is restricted to loopback bind addresses. Put an authenticated gateway in front of it for remote access. Sample tracing executes project code in a subprocess with a reduced environment by default; this is not an OS security sandbox and code can still access local files or the network. Do not use it as a hosted service for untrusted repositories without OS-level process isolation.
 
 ---
 

@@ -162,6 +162,27 @@ def test_explain_code_change_rejects_invalid_check_container():
     assert result.error == "read_error"
 
 
+def test_walkthrough_uses_beginner_words_for_branch_and_loop_control(tmp_path):
+    source = tmp_path / "positive_total.py"
+    source.write_text(
+        "def positive_total(numbers):\n"
+        "    total = 0\n"
+        "    for number in numbers:\n"
+        "        if number < 0:\n"
+        "            continue\n"
+        "        total += number\n"
+        "    return total\n",
+        encoding="utf-8",
+    )
+
+    result = build_walkthrough("positive_total.py", "positive_total", root=tmp_path)
+
+    assert not isinstance(result, AnalyzerError)
+    descriptions = [step.plain_english for step in result.steps]
+    assert any("number is less than 0" in step for step in descriptions)
+    assert any("Skip the remaining steps for this item" in step for step in descriptions)
+
+
 def test_explain_class_dataclass_and_init(tmp_path):
     code = (
         "from dataclasses import dataclass, field\n\n"

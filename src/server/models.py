@@ -707,3 +707,114 @@ class FunctionWalkthrough(BaseModel):
             "follow every sub-function in subfunction_journey, and show the final output."
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# generate_flow_diagram
+# ---------------------------------------------------------------------------
+
+
+class FlowDiagramResult(BaseModel):
+    """Mermaid flowchart or sequence diagram generated from AST/flow analysis."""
+
+    file: str
+    function_name: str
+    diagram_kind: Literal["flowchart", "sequence"]
+    mermaid: str
+    node_count: int
+    summary: str
+
+
+# ---------------------------------------------------------------------------
+# explain_api_endpoint
+# ---------------------------------------------------------------------------
+
+
+class DependsNode(BaseModel):
+    """One FastAPI Depends(...) dependency unwrapped statically."""
+
+    param_name: str
+    dependency_name: str
+    resolved_file: str | None = None
+    sub_dependencies: list[str] = Field(default_factory=list)
+
+
+class EndpointExplanation(BaseModel):
+    """Full-stack trace of a FastAPI/APIRouter endpoint from route to DB/service."""
+
+    file: str
+    method: str
+    path: str
+    handler_name: str
+    line: int
+    request_params: list[Parameter] = Field(default_factory=list)
+    response_model: str | None = None
+    status_codes: list[int] = Field(default_factory=list)
+    depends_chain: list[DependsNode] = Field(default_factory=list)
+    execution_steps: list[FlowStep] = Field(default_factory=list)
+    plain_english_summary: str
+
+
+# ---------------------------------------------------------------------------
+# search_codebase_concept
+# ---------------------------------------------------------------------------
+
+
+class SearchMatch(BaseModel):
+    """One matching symbol, route, decorator, or pattern in the codebase."""
+
+    file: str
+    line: int
+    kind: Literal["function", "class", "constant", "route", "decorator", "base_class", "pattern"]
+    name: str
+    summary: str
+
+
+class CodebaseSearchResult(BaseModel):
+    """Cross-file search results across the project."""
+
+    query: str
+    files_scanned: int
+    total_matches: int
+    matches: list[SearchMatch] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# explain_git_history
+# ---------------------------------------------------------------------------
+
+
+class GitCommitEntry(BaseModel):
+    """One git commit touching the file or function."""
+
+    commit: str
+    author: str
+    date: str
+    message: str
+
+
+class GitHistoryResult(BaseModel):
+    """Recent git history and caller blast radius for a file or function."""
+
+    file: str
+    function_name: str | None = None
+    commits: list[GitCommitEntry] = Field(default_factory=list)
+    callers_blast_radius: list[CallerInfo] = Field(default_factory=list)
+    note: str
+
+
+# ---------------------------------------------------------------------------
+# generate_unit_tests
+# ---------------------------------------------------------------------------
+
+
+class GeneratedTestResult(BaseModel):
+    """Scaffolded pytest unit test using observed sample data and mocks."""
+
+    file: str
+    function_name: str
+    class_name: str | None = None
+    test_file_suggestion: str
+    test_code: str
+    mocked_targets: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)

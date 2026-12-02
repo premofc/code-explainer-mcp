@@ -133,6 +133,11 @@ def test_mcp_stdio_end_to_end_all_tools():
                     "trace_function_with_sample",
                     "find_code_reductions",
                     "walkthrough_function",
+                    "generate_flow_diagram",
+                    "explain_api_endpoint",
+                    "search_codebase_concept",
+                    "explain_git_history",
+                    "generate_unit_tests",
                 }
                 assert expected == tool_names
 
@@ -283,7 +288,64 @@ def test_mcp_stdio_end_to_end_all_tools():
                 )
                 assert len(prompt_res.messages) > 0
 
-                # 14. Error case over MCP wire
+                # 14. generate_flow_diagram (flowchart + sequence)
+                r14a = await session.call_tool(
+                    "generate_flow_diagram",
+                    {"file_path": SAMPLE_SERVICE, "function_name": "get_user_service", "diagram_kind": "flowchart"},
+                )
+                d14a = _parse_tool_result(r14a)
+                assert d14a["diagram_kind"] == "flowchart"
+                assert "flowchart TD" in d14a["mermaid"]
+
+                r14b = await session.call_tool(
+                    "generate_flow_diagram",
+                    {"file_path": SAMPLE_ROUTER, "function_name": "get_user_endpoint", "diagram_kind": "sequence"},
+                )
+                d14b = _parse_tool_result(r14b)
+                assert d14b["diagram_kind"] == "sequence"
+                assert "sequenceDiagram" in d14b["mermaid"]
+
+                # 15. explain_api_endpoint (with Depends unwrapping)
+                r15 = await session.call_tool(
+                    "explain_api_endpoint",
+                    {"file_path": SAMPLE_ROUTER, "route_or_function": "/users/{user_id}"},
+                )
+                d15 = _parse_tool_result(r15)
+                assert d15["method"] == "GET"
+                assert d15["path"] == "/users/{user_id}"
+                assert any(d["dependency_name"] == "get_db" for d in d15["depends_chain"])
+
+                # 16. search_codebase_concept
+                r16 = await session.call_tool(
+                    "search_codebase_concept",
+                    {"query": "UserRepository", "directory": "tests/fixtures"},
+                )
+                d16 = _parse_tool_result(r16)
+                assert d16["total_matches"] >= 1
+                assert any(m["name"] == "UserRepository" for m in d16["matches"])
+
+                # 17. explain_git_history
+                r17 = await session.call_tool(
+                    "explain_git_history",
+                    {"file_path": "src/server/models.py", "limit": 3},
+                )
+                d17 = _parse_tool_result(r17)
+                assert len(d17["commits"]) >= 1
+
+                # 18. generate_unit_tests
+                r18 = await session.call_tool(
+                    "generate_unit_tests",
+                    {
+                        "file_path": "tests/fixtures/sample_formatter.py",
+                        "function_name": "summarize_names",
+                        "sample_args": [["Alice", " Bob "]],
+                    },
+                )
+                d18 = _parse_tool_result(r18)
+                assert "def test_summarize_names_sample_behavior" in d18["test_code"]
+                assert "assert result == 'Alice, Bob'" in d18["test_code"]
+
+                # 19. Error case over MCP wire
                 r_err = await session.call_tool(
                     "explain_function",
                     {"file_path": "tests/fixtures/does_not_exist.py", "function_name": "foo"},

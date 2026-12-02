@@ -17,13 +17,18 @@ from .mcp_tools import (
     register_add_error_handling,
     register_analyze_data_flow,
     register_analyze_file,
+    register_explain_api_endpoint,
     register_explain_class,
     register_explain_function,
+    register_explain_git_history,
     register_explain_line,
     register_explain_symbol,
     register_find_code_reductions,
+    register_generate_flow_diagram,
+    register_generate_unit_tests,
     register_get_execution_flow,
     register_get_project_map,
+    register_search_codebase_concept,
     register_trace_function_with_sample,
     register_walkthrough_function,
 )
@@ -49,6 +54,11 @@ def create_server() -> MCPServer:
     register_trace_function_with_sample(server)
     register_find_code_reductions(server)
     register_walkthrough_function(server)
+    register_generate_flow_diagram(server)
+    register_explain_api_endpoint(server)
+    register_search_codebase_concept(server)
+    register_explain_git_history(server)
+    register_generate_unit_tests(server)
 
     @server.prompt(
         name="explain_simply",
@@ -67,7 +77,7 @@ def create_server() -> MCPServer:
         )
 
     logger.info(
-        "All 12 tools + explain_simply prompt registered"
+        "All 17 tools + explain_simply prompt registered"
     )
     return server
 
@@ -98,13 +108,18 @@ __all__ = [
     "register_add_error_handling",
     "register_analyze_data_flow",
     "register_analyze_file",
+    "register_explain_api_endpoint",
     "register_explain_class",
     "register_explain_function",
+    "register_explain_git_history",
     "register_explain_line",
     "register_explain_symbol",
     "register_find_code_reductions",
+    "register_generate_flow_diagram",
+    "register_generate_unit_tests",
     "register_get_execution_flow",
     "register_get_project_map",
+    "register_search_codebase_concept",
     "register_trace_function_with_sample",
     "register_walkthrough_function",
 ]

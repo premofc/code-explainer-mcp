@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
 from ..analyzer import explain_symbol as _explain_symbol
 from ..models import AnalyzerError, SymbolInfo
@@ -31,17 +32,25 @@ def register(server: MCPServer) -> None:
             "Args:\n"
             "  file_path: Path to the .py file.\n"
             "  symbol_name: The name to look up (e.g. 'Depends', 'UserRepository', "
-            "'get_user_service')."
+            "'get_user_service').\n"
+            "  scope_dir: Optional subproject directory (e.g. 'claimcare_mirror')."
+        ),
+        annotations=ToolAnnotations(
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
         ),
     )
     def explain_symbol(
         file_path: str,
         symbol_name: str,
+        scope_dir: str | None = None,
     ) -> SymbolInfo | AnalyzerError:
         """Look up a symbol's origin and usage in a file."""
-        logger.info("explain_symbol called: file=%s symbol=%s", file_path, symbol_name)
+        logger.info("explain_symbol called: file=%s symbol=%s scope_dir=%s", file_path, symbol_name, scope_dir)
         try:
-            result = _explain_symbol(file_path, symbol_name)
+            result = _explain_symbol(file_path, symbol_name, scope_dir=scope_dir)
             if isinstance(result, AnalyzerError):
                 logger.warning("explain_symbol returned error: %s — %s", result.error, result.message)
             else:

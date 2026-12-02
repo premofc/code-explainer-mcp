@@ -72,6 +72,8 @@ class LineBreakdown(BaseModel):
         "while",
         "with",
         "try",
+        "except_handler",
+        "finally",
         "raise",
         "expr_call",
         "import",
@@ -81,6 +83,8 @@ class LineBreakdown(BaseModel):
         "function_def",
         "class_def",
         "assert",
+        "match",
+        "case",
         "global",
         "nonlocal",
         "delete",
@@ -97,6 +101,18 @@ class LineBreakdown(BaseModel):
     references: list[str] = Field(
         default_factory=list,
         description="Names referenced on this line (variables, attributes, imported names).",
+    )
+    block_context: str | None = Field(
+        default=None,
+        description="Enclosing block type e.g. 'try', 'except', 'finally', 'loop', 'if', 'else'.",
+    )
+    block_depth: int = Field(
+        default=0,
+        description="Nesting depth within compound statements in the function body.",
+    )
+    is_await: bool = Field(
+        default=False,
+        description="True if this line awaits an async expression.",
     )
 
 
@@ -196,10 +212,13 @@ class AnalyzerError(BaseModel):
         "outside_project_root",
         "syntax_error",
         "function_not_found",
+        "class_not_found",
         "symbol_not_found",
         "not_a_python_file",
         "read_error",
         "max_depth_exceeded",
+        "line_out_of_range",
+        "execution_error",
     ]
     message: str
     detail: str | None = None
@@ -234,6 +253,17 @@ class FunctionSummaryEntry(BaseModel):
     docstring: str | None = None
 
 
+class ConstantInfo(BaseModel):
+    """A module-level constant or global variable."""
+
+    name: str
+    line: int
+    annotation: str | None = None
+    inferred_kind: str = Field(description="e.g. 'dict', 'list', 'set', 'tuple', 'int', 'str', 'float', 'call', 'other'")
+    value_preview: str | None = None
+    is_mutable_cache: bool = Field(default=False, description="True if name or type suggests an in-memory cache/buffer.")
+
+
 class ClassInfo(BaseModel):
     """A class defined in the file."""
 
@@ -256,6 +286,9 @@ class FileClassification(BaseModel):
         "repository",
         "model",
         "schema",
+        "dataclass_model",
+        "mcp_tool",
+        "script",
         "test",
         "config",
         "utility",
@@ -274,6 +307,7 @@ class FileAnalysis(BaseModel):
     file: str = Field(description="File path relative to the project root.")
     line_count: int
     imports: list[ImportInfo] = Field(default_factory=list)
+    constants: list[ConstantInfo] = Field(default_factory=list, description="Module-level constants and global variables.")
     classes: list[ClassInfo] = Field(default_factory=list)
     functions: list[FunctionSummaryEntry] = Field(
         default_factory=list,
@@ -374,4 +408,302 @@ class ErrorHandlingResult(BaseModel):
     notes: list[str] = Field(
         default_factory=list,
         description="Helpful notes about the transformation, e.g. async-specific concerns, return type handling, etc.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# explain_class
+# ---------------------------------------------------------------------------
+
+
+class ClassAttribute(BaseModel):
+    """An attribute or field defined on a class."""
+
+    name: str
+    line: int
+    annotation: str | None = None
+    default: str | None = None
+    is_class_var: bool = False
+
+
+class ClassExplanation(BaseModel):
+    """Detailed structural facts about a class definition."""
+
+    name: str
+    qualified_name: str
+    line: int
+    end_line: int
+    docstring: str | None = None
+    bases: list[str] = Field(default_factory=list)
+    decorators: list[str] = Field(default_factory=list)
+    is_dataclass: bool = False
+    is_pydantic: bool = False
+    is_protocol: bool = False
+    attributes: list[ClassAttribute] = Field(default_factory=list)
+    methods: list[FunctionSummaryEntry] = Field(default_factory=list)
+    init_dependencies: list[Parameter] = Field(
+        default_factory=list,
+        description="Parameters to __init__, revealing DI/injected services or repositories.",
+    )
+    instantiations_or_callers: list[CallerInfo] = Field(
+        default_factory=list,
+        description="Places in the project that instantiate or reference this class.",
+    )
+    source: str = Field(description="The exact source text of the class definition.")
+
+
+# ---------------------------------------------------------------------------
+# get_project_map
+# ---------------------------------------------------------------------------
+
+
+class FileMapEntry(BaseModel):
+    """Architectural overview of one file in the project."""
+
+    file: str
+    classification: str
+    line_count: int
+    classes_count: int
+    functions_count: int
+    internal_imports: list[str] = Field(default_factory=list)
+    external_imports: list[str] = Field(default_factory=list)
+
+
+class MissingImportInfo(BaseModel):
+    """An internal project import that does not exist on disk."""
+
+    imported_name: str
+    module: str
+    imported_by_file: str
+    line: int
+    potential_target: str | None = None
+
+
+class ProjectMap(BaseModel):
+    """Project-wide architectural map and dependency breakdown."""
+
+    root_path: str
+    scope_dir: str | None = None
+    total_files: int
+    files: list[FileMapEntry] = Field(default_factory=list)
+    missing_internal_imports: list[MissingImportInfo] = Field(
+        default_factory=list,
+        description="Internal project imports that do not exist on disk (crucial for mirrors/partial clones).",
+    )
+    architecture_summary: dict[str, int] = Field(
+        default_factory=dict,
+        description="Count of files per classification kind (e.g. {'service': 3, 'mcp_tool': 2, 'script': 1}).",
+    )
+
+
+# ---------------------------------------------------------------------------
+# explain_line
+# ---------------------------------------------------------------------------
+
+
+class VariableLineage(BaseModel):
+    """Data-flow summary for one variable referenced or written on a single line."""
+
+    name: str
+    role: Literal["read", "written", "mutated", "read_and_written"]
+    inferred_type: str = Field(default="unknown", description="Inferred type from annotations, literals, or calls.")
+    initialized_at_line: int | None = None
+    mutated_at_lines: list[int] = Field(default_factory=list)
+
+
+class ExpressionPart(BaseModel):
+    """One sub-expression inside a line, broken down for minute-level explanation."""
+
+    kind: str = Field(description="e.g. 'call', 'comprehension', 'subscript', 'ternary', 'fstring', 'attribute'.")
+    source: str
+    explanation: str
+
+
+class LineExplanation(BaseModel):
+    """Minute-level breakdown of a single source line (or multi-line statement)."""
+
+    file: str
+    line: int
+    end_line: int
+    source: str
+    enclosing_scope: str = Field(description="e.g. 'module', 'MyClass.my_method', or 'my_func'.")
+    block_stack: list[str] = Field(default_factory=list, description="Enclosing blocks, e.g. ['for', 'if'].")
+    statement_type: str
+    description: str
+    expression_parts: list[ExpressionPart] = Field(default_factory=list)
+    variables: list[VariableLineage] = Field(default_factory=list)
+    calls: list[CallInfo] = Field(default_factory=list)
+    side_effects: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# analyze_data_flow
+# ---------------------------------------------------------------------------
+
+
+class VariableEvent(BaseModel):
+    """One lifecycle event for a variable inside a function."""
+
+    line: int
+    action: Literal["parameter", "assigned", "annotated", "reassigned", "mutated", "loop_target", "returned"]
+    detail: str
+
+
+class VariableFlow(BaseModel):
+    """Complete lifecycle and type/shape inference for one variable in a function."""
+
+    name: str
+    inferred_type: str = "unknown"
+    is_collection: bool = False
+    collection_kind: str | None = None
+    first_line: int
+    events: list[VariableEvent] = Field(default_factory=list)
+
+
+class DataFlowAnalysis(BaseModel):
+    """Full variable lineage and state-tracking report for a function."""
+
+    file: str
+    function_name: str
+    class_name: str | None = None
+    parameters: list[Parameter] = Field(default_factory=list)
+    variables: list[VariableFlow] = Field(default_factory=list)
+    return_expressions: list[ReturnInfo] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# trace_function_with_sample
+# ---------------------------------------------------------------------------
+
+
+class VariableSnapshot(BaseModel):
+    """Runtime snapshot of a local variable after executing a line."""
+
+    name: str
+    type_name: str
+    value_preview: str
+    length: int | None = None
+    changed: bool = False
+
+
+class TraceLineEvent(BaseModel):
+    """One executed line recorded by the sandboxed sample tracer."""
+
+    step_index: int
+    line: int
+    source: str
+    event: Literal["line", "call", "return", "exception"] = "line"
+    variables: list[VariableSnapshot] = Field(default_factory=list)
+    changed_vars: list[str] = Field(default_factory=list)
+    note: str | None = None
+
+
+class FunctionTraceResult(BaseModel):
+    """Output of trace_function_with_sample: line-by-line runtime state with mocked deps."""
+
+    file: str
+    function_name: str
+    class_name: str | None = None
+    sample_args_used: list[str] = Field(default_factory=list)
+    sample_kwargs_used: dict[str, str] = Field(default_factory=dict)
+    mocked_modules: list[str] = Field(default_factory=list)
+    steps: list[TraceLineEvent] = Field(default_factory=list)
+    return_type: str | None = None
+    return_value_preview: str | None = None
+    exception: str | None = None
+    truncated: bool = False
+    total_steps_executed: int = 0
+
+
+# ---------------------------------------------------------------------------
+# find_code_reductions
+# ---------------------------------------------------------------------------
+
+
+class CodeReductionFinding(BaseModel):
+    """One actionable code reduction, reuse, or cleanup opportunity."""
+
+    kind: Literal[
+        "duplicate_logic",
+        "long_function",
+        "deep_nesting",
+        "unused_import",
+        "unused_private_symbol",
+        "repeated_literal",
+    ]
+    severity: Literal["info", "suggestion"] = "suggestion"
+    file: str
+    lines: list[int] = Field(default_factory=list)
+    symbol: str | None = None
+    message: str
+    suggestion: str
+
+
+class CodeReductionReport(BaseModel):
+    """Project-wide or file-level code reduction and reuse report."""
+
+    target: str
+    files_scanned: int
+    total_findings: int
+    findings: list[CodeReductionFinding] = Field(default_factory=list)
+    summary_by_kind: dict[str, int] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# walkthrough_function (beginner-friendly end-to-end explanation)
+# ---------------------------------------------------------------------------
+
+
+class PlainVariableSummary(BaseModel):
+    """Plain-English explanation of what a variable holds."""
+
+    name: str
+    plain_type: str = Field(description="e.g. 'a list (ordered collection)', 'text (string)', 'a whole number'.")
+    role_in_function: str
+
+
+class SubfunctionStep(BaseModel):
+    """One sub-function called during the execution flow, with its plain-English purpose."""
+
+    depth: int
+    file: str
+    qualified_name: str
+    line: int
+    purpose: str = Field(description="Docstring or factual summary of what this helper does.")
+    is_external: bool = False
+
+
+class WalkthroughStep(BaseModel):
+    """One step in the plain-English story of how the function runs."""
+
+    line: int
+    plain_english: str
+    data_change: str | None = None
+
+
+class FunctionWalkthrough(BaseModel):
+    """Complete beginner-friendly, end-to-end walkthrough of a function.
+
+    Combines static structure, callers/use-case, plain-English variable
+    glossary, full sub-function call journey, and a live sample dry-run.
+    """
+
+    file: str
+    function_name: str
+    class_name: str | None = None
+    use_case_summary: str
+    called_from: list[CallerInfo] = Field(default_factory=list)
+    inputs_summary: list[str] = Field(default_factory=list)
+    variables_glossary: list[PlainVariableSummary] = Field(default_factory=list)
+    steps: list[WalkthroughStep] = Field(default_factory=list)
+    subfunction_journey: list[SubfunctionStep] = Field(default_factory=list)
+    sample_run_summary: str | None = None
+    sample_trace: FunctionTraceResult | None = None
+    teaching_guidelines: str = Field(
+        default=(
+            "Explain this to someone with basic or no coding background. "
+            "Avoid Python jargon (say 'ordered list of items' instead of 'list[re.Match]', "
+            "'key-value lookup' instead of 'dict'). Walk through the concrete sample input, "
+            "follow every sub-function in subfunction_journey, and show the final output."
+        )
     )

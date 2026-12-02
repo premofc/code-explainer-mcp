@@ -1,0 +1,265 @@
+"""Unit and integration tests for new analyzer capabilities and tools:
+- explain_class
+- get_project_map
+- enhanced line breakdown (except_handler, block_context, block_depth, is_await)
+- enhanced analyze_file (constants, classifications)
+- enhanced add_error_handling (error_style, exception guards)
+- verification on claimcare_mirror real-world files
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import pytest
+
+from server.analyzer import (
+    analyze_file,
+    explain_class,
+    explain_function,
+    explain_symbol,
+    get_execution_flow,
+    get_project_map,
+)
+from server.models import (
+    AnalyzerError,
+    ClassExplanation,
+    ExecutionFlow,
+    FileAnalysis,
+    FunctionExplanation,
+    ProjectMap,
+    SymbolInfo,
+)
+from server.mcp_tools.add_error_handling import _add_error_handling
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests" / "fixtures"
+SERVICE = str(FIXTURES / "sample_service.py")
+ROUTER = str(FIXTURES / "sample_router.py")
+CLAIMCARE = ROOT / "claimcare_mirror"
+
+
+# ===========================================================================
+# 1. explain_class tests
+# ===========================================================================
+
+
+def test_explain_class_repository():
+    result = explain_class(SERVICE, "UserRepository", root=FIXTURES)
+    assert isinstance(result, ClassExplanation)
+    assert result.name == "UserRepository"
+    assert result.qualified_name == "UserRepository"
+    assert result.docstring is not None
+    assert "Database access for users" in result.docstring
+    assert len(result.methods) == 2
+    method_names = {m.name for m in result.methods}
+    assert "get_by_id" in method_names
+    assert "list_active" in method_names
+
+    # Check caller / instantiation search
+    assert len(result.instantiations_or_callers) >= 1
+    callers = [c.file for c in result.instantiations_or_callers]
+    assert any("sample_service.py" in f for f in callers)
+
+
+def test_explain_class_not_found():
+    result = explain_class(SERVICE, "NonExistentClass", root=FIXTURES)
+    assert isinstance(result, AnalyzerError)
+    assert result.error == "class_not_found"
+
+
+def test_explain_class_dataclass_and_init(tmp_path):
+    code = (
+        "from dataclasses import dataclass, field\n\n"
+        "@dataclass(slots=True)\n"
+        "class ClinicalFinding:\n"
+        "    code: str\n"
+        "    name: str = 'unknown'\n"
+        "    score: float = 0.0\n"
+        "    tags: list[str] = field(default_factory=list)\n"
+    )
+    test_file = tmp_path / "clinical.py"
+    test_file.write_text(code, encoding="utf-8")
+
+    result = explain_class(str(test_file), "ClinicalFinding", root=tmp_path)
+    assert isinstance(result, ClassExplanation)
+    assert result.is_dataclass is True
+    assert result.is_pydantic is False
+    assert len(result.attributes) >= 3
+    attr_names = [a.name for a in result.attributes]
+    assert "code" in attr_names
+    assert "name" in attr_names
+    assert "score" in attr_names
+
+
+# ===========================================================================
+# 2. Enhanced line breakdown tests
+# ===========================================================================
+
+
+def test_line_breakdown_catches_except_and_tracks_depth_and_context(tmp_path):
+    code = (
+        "import asyncio\n"
+        "from fastapi import HTTPException\n\n"
+        "async def process_task(x: int) -> int:\n"
+        "    if x < 0:\n"
+        "        raise HTTPException(status_code=400, detail='Negative')\n"
+        "    try:\n"
+        "        await asyncio.sleep(0.01)\n"
+        "        res = x * 2\n"
+        "        return res\n"
+        "    except ValueError as e:\n"
+        "        return 0\n"
+        "    finally:\n"
+        "        pass\n"
+    )
+    test_file = tmp_path / "proc.py"
+    test_file.write_text(code, encoding="utf-8")
+
+    result = explain_function(str(test_file), "process_task", root=tmp_path)
+    assert isinstance(result, FunctionExplanation)
+    assert result.function.is_async is True
+
+    stmt_types = [lb.statement_type for lb in result.lines]
+    assert "if" in stmt_types
+    assert "raise" in stmt_types
+    assert "try" in stmt_types
+    assert "except_handler" in stmt_types
+
+    # Verify block_context and is_await
+    except_line = next(lb for lb in result.lines if lb.statement_type == "except_handler")
+    assert except_line.block_context == "except"
+    assert "catches ValueError as e" in except_line.description
+
+    # Verify is_await
+    await_line = next(lb for lb in result.lines if "sleep" in lb.description or any("sleep" in c.name for c in lb.calls))
+    assert await_line.is_await is True
+
+
+# ===========================================================================
+# 3. Enhanced analyze_file (constants & classifications)
+# ===========================================================================
+
+
+def test_analyze_file_constants_extraction(tmp_path):
+    code = (
+        "MAX_RETRIES: int = 5\n"
+        "TIMEOUT = 30.0\n"
+        "ALLOWED_METHODS = {'GET', 'POST'}\n"
+        "_cache_pool: dict = {}\n\n"
+        "def run():\n"
+        "    pass\n"
+    )
+    test_file = tmp_path / "settings.py"
+    test_file.write_text(code, encoding="utf-8")
+
+    result = analyze_file(str(test_file), root=tmp_path)
+    assert isinstance(result, FileAnalysis)
+    assert len(result.constants) == 4
+    const_names = {c.name: c for c in result.constants}
+    assert "MAX_RETRIES" in const_names
+    assert const_names["MAX_RETRIES"].annotation == "int"
+    assert const_names["ALLOWED_METHODS"].inferred_kind == "set"
+    assert const_names["_cache_pool"].is_mutable_cache is True
+
+
+# ===========================================================================
+# 4. Enhanced add_error_handling (error_style & exception guards)
+# ===========================================================================
+
+
+def test_add_error_handling_reraise_style():
+    result = _add_error_handling(SERVICE, "get_user_service", root=FIXTURES, error_style="reraise")
+    assert not isinstance(result, AnalyzerError)
+    assert "except Exception as e:" in result.wrapped_source
+    assert "raise" in result.wrapped_source
+    # Success log must be placed before the terminal return
+    assert 'logger.info("get_user_service() completed successfully")' in result.wrapped_source
+
+
+def test_add_error_handling_error_dict_style():
+    result = _add_error_handling(SERVICE, "get_user_service", root=FIXTURES, error_style="error_dict")
+    assert not isinstance(result, AnalyzerError)
+    assert '"found": False' in result.wrapped_source
+
+
+def test_add_error_handling_async_guards_cancellation(tmp_path):
+    code = (
+        "async def async_worker(task_id: str) -> None:\n"
+        "    await asyncio.sleep(1)\n"
+    )
+    test_file = tmp_path / "worker.py"
+    test_file.write_text(code, encoding="utf-8")
+
+    result = _add_error_handling(str(test_file), "async_worker", root=tmp_path)
+    assert not isinstance(result, AnalyzerError)
+    # Must guard asyncio.CancelledError
+    assert "asyncio.CancelledError" in result.wrapped_source
+
+
+# ===========================================================================
+# 5. get_project_map tests
+# ===========================================================================
+
+
+def test_get_project_map_fixtures():
+    result = get_project_map(str(FIXTURES), root=ROOT)
+    assert isinstance(result, ProjectMap)
+    assert result.total_files >= 2
+    files = {f.file for f in result.files}
+    assert any("sample_router.py" in f for f in files)
+    assert any("sample_service.py" in f for f in files)
+    assert "fastapi_router" in result.architecture_summary or "repository" in result.architecture_summary
+
+
+# ===========================================================================
+# 6. Real-world verification on claimcare_mirror
+# ===========================================================================
+
+
+@pytest.mark.skipif(not CLAIMCARE.is_dir(), reason="claimcare_mirror directory not present")
+def test_claimcare_mirror_project_map():
+    result = get_project_map("claimcare_mirror", root=ROOT, scope_dir="claimcare_mirror")
+    assert isinstance(result, ProjectMap)
+    assert result.total_files >= 6
+    # Architectural classifications
+    assert "service" in result.architecture_summary
+    assert "script" in result.architecture_summary
+    # Should identify missing repository/vector imports that were omitted in mirror
+    assert len(result.missing_internal_imports) > 0
+    missing_mods = {m.module for m in result.missing_internal_imports}
+    assert any("repository" in m or "vector" in m for m in missing_mods)
+
+
+@pytest.mark.skipif(not CLAIMCARE.is_dir(), reason="claimcare_mirror directory not present")
+def test_claimcare_mirror_explain_class_snomed():
+    snomed_service_file = str(CLAIMCARE / "server" / "mcp_tools" / "services" / "snomed.py")
+    result = explain_class(snomed_service_file, "SnomedService", root=ROOT, scope_dir="claimcare_mirror")
+    assert isinstance(result, ClassExplanation)
+    assert result.name == "SnomedService"
+    # Should extract __init__ DI dependency (snomed_repo)
+    assert len(result.init_dependencies) >= 1
+    dep = result.init_dependencies[0]
+    assert dep.name == "snomed_repo"
+    assert dep.annotation == "SnomedRepository"
+
+
+@pytest.mark.skipif(not CLAIMCARE.is_dir(), reason="claimcare_mirror directory not present")
+def test_claimcare_mirror_explain_script_file():
+    script_file = str(CLAIMCARE / "scripts" / "map_masters_to_snomed.py")
+    result = analyze_file(script_file, root=ROOT, scope_dir="claimcare_mirror")
+    assert isinstance(result, FileAnalysis)
+    assert result.classification.kind == "script"
+    # Extracts constants like ALLOWED_SEMANTIC_TYPES, CONCURRENCY, etc.
+    const_names = {c.name for c in result.constants}
+    assert "ALLOWED_SEMANTIC_TYPES" in const_names
+    assert "CONCURRENCY" in const_names
+
+
+@pytest.mark.skipif(not CLAIMCARE.is_dir(), reason="claimcare_mirror directory not present")
+def test_claimcare_mirror_execution_flow_unwraps_to_thread():
+    search_service_file = str(CLAIMCARE / "server" / "mcp_tools" / "services" / "policy_document_search.py")
+    result = get_execution_flow(search_service_file, "search_policy_document", root=ROOT, scope_dir="claimcare_mirror")
+    assert isinstance(result, ExecutionFlow)
+    targets = [step.call_target for step in result.steps]
+    # search_policy_document calls asyncio.to_thread(find_policy_document_url, ...)
+    assert any("find_policy_document_url" in t for t in targets)

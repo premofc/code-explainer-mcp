@@ -12,26 +12,77 @@ import os
 from pathlib import Path
 
 ROOT_ENV_VAR = "CODEANALYSER_ROOT"
+ALLOWED_ROOTS_ENV_VAR = "CODEANALYSER_ALLOWED_ROOTS"
 
 
 class PathError(Exception):
     """Raised when a requested path is outside the project root or invalid."""
 
 
-def get_project_root() -> Path:
+def get_allowed_roots() -> list[Path]:
+    """Return all configured allowed root directories (primary root first)."""
+    primary = get_project_root()
+    roots: list[Path] = [primary]
+    raw = os.environ.get(ALLOWED_ROOTS_ENV_VAR, "")
+    if raw.strip():
+        sep = ";" if os.name == "nt" else ":"
+        # Also allow comma-separated paths
+        parts = [p.strip() for chunk in raw.split(sep) for p in chunk.split(",") if p.strip()]
+        for part in parts:
+            cand = Path(part).expanduser().resolve()
+            if cand.is_dir() and cand not in roots:
+                roots.append(cand)
+    return roots
+
+
+def get_project_root(override: str | None = None) -> Path:
     """Return the configured project root as an absolute, resolved path.
 
     Priority:
-      1. ``CODEANALYSER_ROOT`` env var (if set and points to an existing dir).
-      2. The current working directory.
+      1. ``override`` (if provided, must be inside ``CODEANALYSER_ROOT`` or
+         ``CODEANALYSER_ALLOWED_ROOTS``).
+      2. ``CODEANALYSER_ROOT`` env var (if set and points to an existing dir).
+      3. The current working directory.
     """
     env_root = os.environ.get(ROOT_ENV_VAR)
     if env_root:
-        root = Path(env_root).expanduser().resolve()
-        if not root.is_dir():
+        base_root = Path(env_root).expanduser().resolve()
+        if not base_root.is_dir():
             raise PathError(f"{ROOT_ENV_VAR}={env_root!r} is not an existing directory")
-        return root
-    return Path.cwd().resolve()
+    else:
+        base_root = Path.cwd().resolve()
+
+    if not override:
+        return base_root
+
+    cand = Path(override).expanduser().resolve()
+    if not cand.is_dir():
+        raise PathError(f"project_root {override!r} is not an existing directory")
+
+    # Verify override is within base_root or one of CODEANALYSER_ALLOWED_ROOTS
+    allowed = [base_root]
+    raw = os.environ.get(ALLOWED_ROOTS_ENV_VAR, "")
+    if raw.strip():
+        sep = ";" if os.name == "nt" else ":"
+        for chunk in raw.split(sep):
+            for p in chunk.split(","):
+                p = p.strip()
+                if p:
+                    r = Path(p).expanduser().resolve()
+                    if r.is_dir() and r not in allowed:
+                        allowed.append(r)
+
+    for root in allowed:
+        try:
+            cand.relative_to(root)
+            return cand
+        except ValueError:
+            continue
+
+    raise PathError(
+        f"project_root {override!r} is outside allowed roots: "
+        + ", ".join(str(r) for r in allowed)
+    )
 
 
 def resolve_within_root(file_path: str, root: Path) -> Path:

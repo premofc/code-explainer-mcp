@@ -15,10 +15,17 @@ from mcp.server.mcpserver import MCPServer
 from .common.logger import setup_logger
 from .mcp_tools import (
     register_add_error_handling,
+    register_analyze_data_flow,
     register_analyze_file,
+    register_explain_class,
     register_explain_function,
+    register_explain_line,
     register_explain_symbol,
+    register_find_code_reductions,
     register_get_execution_flow,
+    register_get_project_map,
+    register_trace_function_with_sample,
+    register_walkthrough_function,
 )
 
 
@@ -31,12 +38,37 @@ def create_server() -> MCPServer:
 
     # Register each tool from its dedicated module.
     register_explain_function(server)
+    register_explain_class(server)
     register_analyze_file(server)
     register_explain_symbol(server)
     register_get_execution_flow(server)
+    register_get_project_map(server)
     register_add_error_handling(server)
+    register_explain_line(server)
+    register_analyze_data_flow(server)
+    register_trace_function_with_sample(server)
+    register_find_code_reductions(server)
+    register_walkthrough_function(server)
 
-    logger.info("All 5 tools registered: explain_function, analyze_file, explain_symbol, get_execution_flow, add_error_handling")
+    @server.prompt(
+        name="explain_simply",
+        title="Explain code in plain English with sample data",
+        description="Guide the LLM to explain any function or file in beginner-friendly, non-technical language with real sample data and full sub-function flow.",
+    )
+    def explain_simply(file_path: str, function_name: str = "") -> str:
+        """Return a teaching prompt that enforces plain-English, example-driven explanations."""
+        target = f"function `{function_name}` in `{file_path}`" if function_name else f"file `{file_path}`"
+        return (
+            f"Explain {target} for someone with basic or no coding background.\n"
+            "1. Call `walkthrough_function` (or `analyze_file` for a whole file) first.\n"
+            "2. Start with the real-world business use case and where it is called from.\n"
+            "3. Explain what each variable holds in plain English (e.g. 'an ordered list', 'a lookup table') — avoid Python jargon.\n"
+            "4. Walk through a concrete sample input and trace the full journey through every sub-function called, showing the final output."
+        )
+
+    logger.info(
+        "All 12 tools + explain_simply prompt registered"
+    )
     return server
 
 
@@ -58,3 +90,21 @@ def main() -> None:
         raise
     finally:
         logger.info("Server shutdown complete")
+
+
+__all__ = [
+    "create_server",
+    "main",
+    "register_add_error_handling",
+    "register_analyze_data_flow",
+    "register_analyze_file",
+    "register_explain_class",
+    "register_explain_function",
+    "register_explain_line",
+    "register_explain_symbol",
+    "register_find_code_reductions",
+    "register_get_execution_flow",
+    "register_get_project_map",
+    "register_trace_function_with_sample",
+    "register_walkthrough_function",
+]

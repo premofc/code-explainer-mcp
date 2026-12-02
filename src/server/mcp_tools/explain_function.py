@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
 from ..analyzer import explain_function as _explain_function
 from ..models import AnalyzerError, FunctionExplanation
@@ -37,18 +38,26 @@ def register(server: MCPServer) -> None:
             "  function_name: Name of the function or method to analyze.\n"
             "  class_name: If the function is a method, the class that defines "
             "it (to disambiguate when the same method name exists in multiple "
-            "classes). Optional."
+            "classes). Optional.\n"
+            "  scope_dir: Optional subproject directory (e.g. 'claimcare_mirror')."
+        ),
+        annotations=ToolAnnotations(
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
         ),
     )
     def explain_function(
         file_path: str,
         function_name: str,
         class_name: str | None = None,
+        scope_dir: str | None = None,
     ) -> FunctionExplanation | AnalyzerError:
         """Analyze a Python function and return structured facts for the LLM."""
-        logger.info("explain_function called: file=%s func=%s class=%s", file_path, function_name, class_name)
+        logger.info("explain_function called: file=%s func=%s class=%s scope_dir=%s", file_path, function_name, class_name, scope_dir)
         try:
-            result = _explain_function(file_path, function_name, class_name=class_name)
+            result = _explain_function(file_path, function_name, class_name=class_name, scope_dir=scope_dir)
             if isinstance(result, AnalyzerError):
                 logger.warning("explain_function returned error: %s — %s", result.error, result.message)
             else:

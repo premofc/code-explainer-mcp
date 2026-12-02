@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
 from ..models import AnalyzerError, ErrorHandlingResult
 from ..common.logger import get_logger
@@ -51,16 +53,26 @@ def register(server: MCPServer) -> None:
             "Args:\n"
             "  file_path: Path to the .py file containing the function.\n"
             "  function_name: Name of the function to wrap.\n"
-            "  class_name: If the function is a method, its class. Optional."
+            "  class_name: If the function is a method, its class. Optional.\n"
+            "  error_style: 'auto' (default), 'reraise', 'return_none', 'result_model', or 'error_dict'.\n"
+            "  scope_dir: Optional subproject directory e.g. 'claimcare_mirror'."
+        ),
+        annotations=ToolAnnotations(
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
         ),
     )
     def add_error_handling(
         file_path: str,
         function_name: str,
         class_name: str | None = None,
+        error_style: Literal["auto", "reraise", "return_none", "result_model", "error_dict"] = "auto",
+        scope_dir: str | None = None,
     ) -> ErrorHandlingResult | AnalyzerError:
         """Wrap a function with try/except, logging, and error handling."""
-        return _add_error_handling(file_path, function_name, class_name)
+        return _add_error_handling(file_path, function_name, class_name=class_name, error_style=error_style, scope_dir=scope_dir)
 
 
 def _add_error_handling(
@@ -68,9 +80,11 @@ def _add_error_handling(
     function_name: str,
     class_name: str | None = None,
     root: Path | None = None,
+    error_style: str = "auto",
+    scope_dir: str | None = None,
 ) -> ErrorHandlingResult | AnalyzerError:
     """Core logic for the add_error_handling tool."""
-    logger.info("add_error_handling called: file=%s func=%s class=%s", file_path, function_name, class_name)
+    logger.info("add_error_handling called: file=%s func=%s class=%s error_style=%s scope_dir=%s", file_path, function_name, class_name, error_style, scope_dir)
 
     # --- Resolve and validate the file path ---
     try:
@@ -121,12 +135,19 @@ def _add_error_handling(
 
     # --- Check if logger is already imported/set up ---
     has_logger = _has_logger_setup(tree)
+    has_http_exception = any(
+        isinstance(n, ast.ImportFrom) and any(a.name == "HTTPException" for a in n.names)
+        for n in tree.body
+    )
 
     # --- Generate the wrapped version ---
     try:
-        wrapped_source = _generate_wrapped_function(func_node, actual_class, has_logger, source)
+        wrapped_source = _generate_wrapped_function(
+            func_node, actual_class, has_logger, source,
+            error_style=error_style, has_http_exception=has_http_exception
+        )
         logger_import_line = _generate_logger_import() if not has_logger else None
-        notes = _generate_notes(func_node, actual_class, has_logger)
+        notes = _generate_notes(func_node, actual_class, has_logger, error_style=error_style)
     except Exception as exc:
         logger.exception("Failed to generate wrapped function: %s", exc)
         return AnalyzerError(error="read_error", message=f"Failed to transform function: {exc}")
@@ -155,15 +176,21 @@ def _find_function(
     class_name: str | None,
 ) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]:
     """Find a function definition in the tree. Raises ValueError if not found."""
+    if class_name is None:
+        # Prefer top-level functions when class_name is omitted.
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+                return node, None
+
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):
+            if class_name is not None and node.name != class_name:
+                continue
             for child in node.body:
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name == name:
-                    if class_name is None or node.name == class_name:
-                        return child, node.name
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
-            if class_name is None:
-                return node, None
+                    return child, node.name
+        elif class_name is None and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+            return node, None
     raise ValueError(f"No function named {name!r} found" + (f" in class {class_name!r}" if class_name else ""))
 
 
@@ -249,6 +276,8 @@ def _generate_wrapped_function(
     class_name: str | None,
     has_logger: bool,
     source: str | None = None,
+    error_style: str = "auto",
+    has_http_exception: bool = False,
 ) -> str:
     """Generate the wrapped version of the function with try/except + logging."""
     is_async = _is_async(node)
@@ -261,13 +290,11 @@ def _generate_wrapped_function(
     # Build the function signature.
     async_kw = "async " if is_async else ""
     sig = ast.unparse(node.args)
-    # Reconstruct the def line properly.
     def_line = f"{async_kw}def {name}({sig})"
     if return_annotation:
         def_line += f" -> {return_annotation}"
 
-    # Build the logger reference.
-    log_ref = "logger" if has_logger else "logger"
+    log_ref = "logger"
 
     # Build entry log.
     if params:
@@ -278,13 +305,29 @@ def _generate_wrapped_function(
 
     # Build the body — indent the original body by one level inside try.
     body_lines = _extract_body_lines(node, source)
-    indented_body = _indent_lines(body_lines, 8)  # 8 spaces = inside try inside function
+
+    # Place success log so it is actually reachable before the terminal return
+    last_stmt_idx = -1
+    for i in range(len(body_lines) - 1, -1, -1):
+        if body_lines[i].strip():
+            last_stmt_idx = i
+            break
+
+    body_with_log = list(body_lines)
+    if last_stmt_idx >= 0 and body_lines[last_stmt_idx].strip().startswith("return"):
+        indent_spaces = len(body_lines[last_stmt_idx]) - len(body_lines[last_stmt_idx].lstrip())
+        log_line = " " * indent_spaces + f'{log_ref}.info("{name}() completed successfully")'
+        body_with_log.insert(last_stmt_idx, log_line)
+    elif last_stmt_idx >= 0 and not body_lines[last_stmt_idx].strip().startswith("raise"):
+        body_with_log.append(f'{log_ref}.info("{name}() completed successfully")')
+
+    indented_body = _indent_lines(body_with_log, 8)  # 8 spaces = inside try inside function
 
     # Build the except block.
-    except_block = _build_except_block(name, return_annotation, log_ref)
-
-    # Build the success log.
-    success_log = f'    {log_ref}.info("{name}() completed successfully")'
+    except_lines = _build_except_block(
+        name, return_annotation, log_ref, error_style=error_style,
+        is_async=is_async, has_http_exception=has_http_exception
+    )
 
     # Assemble the function.
     lines = []
@@ -305,15 +348,7 @@ def _generate_wrapped_function(
     # try block.
     lines.append("    try:")
     lines.extend(indented_body)
-
-    # Success log (inside try, after body).
-    lines.append("")
-    lines.append(f"        {log_ref}.info(\"{name}() completed successfully\")")
-
-    # except block.
-    lines.append("    except Exception as e:")
-    lines.append(f"        {log_ref}.exception(\"{name}() failed: %s\", e)")
-    lines.append(f"        raise")
+    lines.extend(except_lines)
 
     return "\n".join(lines)
 
@@ -385,27 +420,59 @@ def _indent_lines(lines: list[str], spaces: int) -> list[str]:
     return result
 
 
-def _build_except_block(name: str, return_annotation: str | None, log_ref: str) -> str:
-    """Build the except block content."""
-    # If the function has a return annotation, suggest a safe default.
-    lines = []
-    lines.append(f"        {log_ref}.exception(\"{name}() failed: %s\", e)")
+def _build_except_block(
+    name: str,
+    return_annotation: str | None,
+    log_ref: str,
+    error_style: str = "auto",
+    is_async: bool = False,
+    has_http_exception: bool = False,
+) -> list[str]:
+    """Build the except clauses with proper exception guarding."""
+    lines: list[str] = []
 
-    # For functions with Optional/None return, suggest returning None.
-    if return_annotation and "None" in return_annotation:
-        lines.append(f"        {log_ref}.error(\"{name}() returning None due to error\")")
-        lines.append("        return None")
-    else:
-        # Re-raise by default — safer than silently returning.
+    guarded: list[str] = []
+    if is_async:
+        guarded.append("asyncio.CancelledError")
+    if has_http_exception:
+        guarded.append("HTTPException")
+
+    if guarded:
+        exc_str = f"({', '.join(guarded)})" if len(guarded) > 1 else guarded[0]
+        lines.append(f"    except {exc_str}:")
         lines.append("        raise")
 
-    return "\n".join(lines)
+    lines.append("    except Exception as e:")
+    lines.append(f'        {log_ref}.exception("{name}() failed: %s", e)')
+
+    if error_style == "reraise":
+        lines.append("        raise")
+    elif error_style == "return_none":
+        lines.append(f'        {log_ref}.error("{name}() returning None due to error")')
+        lines.append("        return None")
+    elif error_style == "result_model":
+        lines.append(f'        return ResultModel.failure_result(f"{name} failed: {{e}}")')
+    elif error_style == "error_dict":
+        lines.append(f'        return {{"found": False, "reason": f"{name} failed: {{e}}"}}')
+    else:  # auto
+        if return_annotation and ("None" in return_annotation or "Optional" in return_annotation):
+            lines.append(f'        {log_ref}.error("{name}() returning None due to error")')
+            lines.append("        return None")
+        elif return_annotation and "ResultModel" in return_annotation:
+            lines.append(f'        return ResultModel.failure_result(f"{name} failed: {{e}}")')
+        elif return_annotation and "dict" in return_annotation:
+            lines.append(f'        return {{"found": False, "reason": f"{name} failed: {{e}}"}}')
+        else:
+            lines.append("        raise")
+
+    return lines
 
 
 def _generate_notes(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
     class_name: str | None,
     has_logger: bool,
+    error_style: str = "auto",
 ) -> list[str]:
     """Generate helpful notes about the transformation."""
     notes = []
@@ -416,9 +483,8 @@ def _generate_notes(
         )
     if _is_async(node):
         notes.append(
-            "This is an async function. The try/except wrapping works the same way, "
-            "but make sure any await calls inside the try block handle "
-            "asyncio.CancelledError separately if needed."
+            "This is an async function. asyncio.CancelledError is re-raised "
+            "before general exception handling to preserve task cancellation."
         )
     if class_name:
         notes.append(
@@ -426,16 +492,21 @@ def _generate_notes(
             f"at the module level, not per-instance."
         )
     return_annotation = _get_return_annotation(node)
-    if return_annotation and "None" in return_annotation:
+    if error_style == "return_none" or (error_style == "auto" and return_annotation and "None" in return_annotation):
         notes.append(
-            f"The return type includes None, so the except block returns None "
-            f"on error instead of re-raising. Change to 'raise' if you prefer "
-            f"to propagate the error."
+            f"The except block returns None on error as requested/inferred from return annotation."
+        )
+    elif error_style == "result_model" or (error_style == "auto" and return_annotation and "ResultModel" in return_annotation):
+        notes.append(
+            "The except block returns ResultModel.failure_result on error."
+        )
+    elif error_style == "error_dict" or (error_style == "auto" and return_annotation and "dict" in return_annotation):
+        notes.append(
+            "The except block returns a failure dict with found=False and reason on error."
         )
     else:
         notes.append(
             "The except block re-raises the exception after logging. If you want "
-            "to return a safe default instead, replace 'raise' with the "
-            "appropriate return value."
+            "to return a safe default instead, select error_style='return_none' or 'error_dict'."
         )
     return notes

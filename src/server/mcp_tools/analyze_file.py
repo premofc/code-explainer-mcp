@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
 from ..analyzer import analyze_file as _analyze_file
 from ..models import AnalyzerError, FileAnalysis
@@ -30,14 +31,24 @@ def register(server: MCPServer) -> None:
             "file's purpose and structure.\n\n"
             "Args:\n"
             "  file_path: Path to the .py file (relative to project root or "
-            "absolute within the root)."
+            "absolute within the root).\n"
+            "  scope_dir: Optional subproject directory (e.g. 'claimcare_mirror')."
+        ),
+        annotations=ToolAnnotations(
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
         ),
     )
-    def analyze_file(file_path: str) -> FileAnalysis | AnalyzerError:
+    def analyze_file(
+        file_path: str,
+        scope_dir: str | None = None,
+    ) -> FileAnalysis | AnalyzerError:
         """Analyze a Python file and return a structured summary."""
-        logger.info("analyze_file called: file=%s", file_path)
+        logger.info("analyze_file called: file=%s scope_dir=%s", file_path, scope_dir)
         try:
-            result = _analyze_file(file_path)
+            result = _analyze_file(file_path, scope_dir=scope_dir)
             if isinstance(result, AnalyzerError):
                 logger.warning("analyze_file returned error: %s — %s", result.error, result.message)
             else:

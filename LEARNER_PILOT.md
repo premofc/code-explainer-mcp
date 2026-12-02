@@ -12,8 +12,8 @@ This protocol evaluates whether codeanalyser helps beginner Python learners expl
 ## Small first pilot
 
 - Recruit 5–10 consenting learners who self-identify as beginners. Do not collect names, school details, or other personal information in study notes.
-- Prepare two short Python tasks of similar difficulty. One uses a list and loop; the other uses a small class or helper function. Include one simple bug-fix task with a clear expected behavior.
-- Randomly assign task order. For each learner, teach one task with the MCP workflow and one with the learner's usual explanation source. Keep task time and difficulty similar.
+- Use the ready-made, matched list-and-loop tasks in [LEARNER_TASKS.md](LEARNER_TASKS.md), including its facilitator answer key. Generate balanced anonymous assignments with `python tools/create_learner_pilot_assignments.py 10 --seed 42 > assignments.csv` (replace 10 with the participant count). Store the assignment file separately from consent records.
+- Compare the same model in the same MCP client with the MCP disconnected (baseline) and connected (MCP). Keep the learner prompt, model settings, task time, and facilitator script the same. The MCP condition should use the teaching guide and relevant tools. This isolates MCP access better than comparing against an unrelated explanation source.
 - Give learners 10 minutes per task, then ask for a short teach-back and one small code modification. Do not coach during the scored portion.
 - Record task, condition, time, and rubric scores using anonymous learner IDs. Keep raw code only with learner consent and remove identifying content.
 
@@ -28,7 +28,11 @@ Score each item 0 (missing/incorrect), 1 (partly correct), or 2 (clear and corre
 - Names what a test checks and does not overstate what it proves.
 - Completes a small related modification with minimal help.
 
-The total is 0–12 per task. Have a second reviewer independently score a sample of responses and discuss disagreements. Compare per-item scores and completion time between the two conditions; with this small sample, treat the results as directional rather than proof of effectiveness.
+The total is 0–12 per task. Have a second reviewer independently score a sample of responses without seeing the condition labels, then discuss disagreements. Compare per-item scores and completion time between conditions; with this small sample, treat results as directional rather than proof of effectiveness.
+
+Enter one row per learner and condition in [learner_pilot_scores_template.csv](learner_pilot_scores_template.csv), using anonymous IDs such as `anon-01`. Record the model/client version, whether the prompt was actually used, and tool names observed in the MCP session log. Use one score file per model/client version. Run `python tools/score_learner_pilot.py learner_pilot_scores.csv` to calculate paired summaries and report MCP prompt/tool use. The script rejects incomplete pairs, mixed model/client versions, and invalid rubric values. Keep raw answers separately and only with consent; remove names and identifying details before review.
+
+To check portability across LLMs, repeat the same protocol separately for each model/client combination and record the exact model, client version, date, and whether the prompt/resource was loaded. Do not pool results across models without reporting each group. A compatible server cannot force every host to load its guide or call its tools; record tool use as part of each session.
 
 ## Proposed decision rule
 

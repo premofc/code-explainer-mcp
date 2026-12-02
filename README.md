@@ -66,7 +66,7 @@ The MCP server does **not** call any LLM. It extracts deterministic facts, type/
 
 For setup and client-independent usage guidance, see [MCP_CLIENT_GUIDE.md](MCP_CLIENT_GUIDE.md). MCP makes prompts, resources, and tools available to a connected client; the client or host LLM still decides whether to use them.
 
-This project currently analyzes Python. The host guidance is portable to any MCP-compatible LLM, but a client can ignore prompts/resources and behavior varies by model. See [LEARNER_PILOT.md](LEARNER_PILOT.md) for a repeatable way to measure whether explanations help beginners.
+This project currently analyzes Python. The host guidance is portable to any MCP-compatible LLM, but a client can ignore prompts/resources and behavior varies by model. [LEARNER_PILOT.md](LEARNER_PILOT.md) now includes a paired comparison protocol, balanced assignment generator, ready-made tasks, a score template, and a report script; learner benefit remains unmeasured until a pilot is run.
 
 ---
 

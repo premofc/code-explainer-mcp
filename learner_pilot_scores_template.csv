@@ -1,0 +1,1 @@
+participant_id,task_id,condition,model_id,client_id,client_version,mcp_prompt_used,mcp_tools_used,time_seconds,purpose,input_output,trace,causal_change,verification,independent_change

@@ -8,8 +8,11 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "jedi>=0.19.2",
     "mcp[cli]>=2.1.1",
     "pydantic>=2.13.5",
+    "tree-sitter>=0.25.0",
+    "tree-sitter-python>=0.23.6",
 ]
 
 [project.scripts]
@@ -30,3 +33,4 @@ module-root = "src"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]

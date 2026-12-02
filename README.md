@@ -74,14 +74,26 @@ This project currently analyzes Python. The host guidance is portable to any MCP
 
 ### Connect to Codex
 
-From PowerShell, register the local stdio server with Codex:
+The Codex desktop app shares its MCP configuration with the Codex CLI. If `codex` is not recognized in PowerShell, configure the desktop app directly instead of installing the CLI just for this server.
+
+In Codex, open **Settings → MCP servers → Add server**, choose **STDIO**, and enter:
+
+- Name: `codeanalyser`
+- Command: the full path from `(Get-Command uv).Source` in PowerShell
+- Arguments: `--directory`, `C:\codeanalyser-mcp`, `run`, `codeanalyser-mcp`
+- Working directory: `C:\codeanalyser-mcp`
+- Environment variable: `CODEANALYSER_ROOT=C:\codeanalyser-mcp`
+
+Save the server and restart Codex. The current MCP setup steps are documented in the [Codex MCP guide](https://developers.openai.com/codex/mcp).
+
+If the Codex CLI is installed, the equivalent PowerShell commands are:
 
 ```powershell
-codex mcp add --env CODEANALYSER_ROOT=C:\codeanalyser-mcp codeanalyser -- uv --directory C:\codeanalyser-mcp run codeanalyser-mcp
+codex mcp add codeanalyser --env CODEANALYSER_ROOT=C:\codeanalyser-mcp -- uv --directory C:\codeanalyser-mcp run codeanalyser-mcp
 codex mcp list
 ```
 
-Restart or reload Codex after adding the server. The MCP process runs locally on your computer and analyzes the configured project root. To analyze another repository, set `CODEANALYSER_ROOT` to that repository and add it to `CODEANALYSER_ALLOWED_ROOTS` if you want to use the `project_root` override. See [AGENTS.md](AGENTS.md) for the beginner-focused tool selection guidance Codex should follow.
+The MCP process runs locally on your computer and analyzes the configured project root. To analyze another repository, set `CODEANALYSER_ROOT` to that repository and add it to `CODEANALYSER_ALLOWED_ROOTS` if you want to use the `project_root` override. See [AGENTS.md](AGENTS.md) for the beginner-focused tool selection guidance Codex should follow.
 
 ### Environment Variables
 - `CODEANALYSER_ROOT` — Primary project root (default: current working directory).

@@ -1,215 +1,112 @@
 # codeanalyser-mcp
 
-An MCP server that extracts **deterministic facts** about Python code using the
-`ast` module, so a host LLM (Devin, Claude, etc.) can teach you what the code
-does — line by line, why each line is there, where the function is called from,
-and how it could be simplified.
+An MCP server that extracts **deterministic facts, semantic types, execution traces, and visual diagrams** about Python code so a host LLM can teach it clearly — from high-level architecture down to a single line's runtime data state.
 
 ## Architecture
 
 ```
-Your code → MCP (ast parsing) → structured facts → LLM (Devin) → explanation
+Your code → MCP (ast + Jedi + tree-sitter + SQLite + sandboxed tracer) → structured facts → LLM → plain-English explanation
 ```
 
-The MCP server does **not** call any LLM. It only parses Python source code and
-returns structured facts (function signatures, line-by-line statement
-classification, calls, callers, simplification hints). The host LLM receives
-these facts and turns them into a plain-English explanation at whatever level
-you ask for.
+The MCP server does **not** call any LLM. It extracts deterministic facts, type/definition resolution, and sandboxed sample traces, and exposes them via **20 MCP tools**, **2 MCP resources**, and the **`explain_simply` prompt**.
 
-This split keeps the fact extraction accurate and testable, while letting the
-LLM do what it's good at — teaching.
+---
 
-## Tools
+## Tools (20)
 
-### `explain_function`
+### Core Code Understanding
+| Tool | Purpose |
+|------|---------|
+| `walkthrough_function` | Beginner-friendly end-to-end story: business use case, callers, plain-English variable glossary, full sub-function journey, and live sample dry-run |
+| `explain_function` | Signature, line-by-line AST breakdown (`block_context`, `block_depth`, `is_await`), external calls, callers, and simplification hints |
+| `explain_line` | Minute-level single-line breakdown: enclosing scope, sub-expression anatomy, variable lineage, and side effects |
+| `explain_class` | Bases, decorators (`@dataclass`, Pydantic, `Protocol`), attributes, methods, `__init__` DI dependencies, and callers |
+| `explain_symbol` | Origin and usage sites of any imported or locally defined symbol in a file |
+| `analyze_file` | Imports, constants/caches, classes, top-level functions, and rule-based file classification |
 
-Extracts everything the LLM needs to explain a function:
+### Data Flow, Execution & Diagrams
+| Tool | Purpose |
+|------|---------|
+| `analyze_data_flow` | Tracks every variable inside a function from initialization through mutations (`.append`, `.insert`, subscript writes) to `return` |
+| `trace_function_with_sample` | Runs a function in an isolated 5s-timeout subprocess with `sys.settrace`, auto-synthesized/custom sample args, and `MagicMock` stubs for missing deps |
+| `get_execution_flow` | Heuristic cross-file call chain tracer (unwraps `asyncio.to_thread` / `run_in_executor` and tracks local variable types) |
+| `explain_api_endpoint` | Traces FastAPI/APIRouter endpoints, unwraps `Depends(...)` chains, and extracts params, response model, and status codes |
+| `generate_flow_diagram` | Generates deterministic Mermaid `flowchart TD` (branches/loops/returns) or `sequenceDiagram` (cross-file calls) |
 
-- **Signature**: name, parameters (with type annotations and defaults), return
-  type, decorators, async status, docstring
-- **Line-by-line breakdown**: every statement in the body, classified by type
-  (assignment, if, for, return, raise, except_handler, etc.) with a factual description, the
-  calls made on that line, names referenced, `block_context` ('try', 'except', 'loop', 'if', 'else'),
-  `block_depth`, and `is_await`
-- **External calls**: all function/method calls in the body, with import
-  sources resolved (e.g. `HTTPException` → `fastapi`)
-- **Callers**: every place in the project or scope that calls this function
-- **Simplification hints**: patterns that could be written more simply, with
-  concrete replacement code (list comprehension, `enumerate`, `sum()`,
-  `str.join()`)
-- **Summary**: loop/conditional/try usage, generator status, external
-  libraries, estimated complexity
+### Precision, Search & Architecture
+| Tool | Purpose |
+|------|---------|
+| `resolve_symbol_semantically` | Jedi-powered exact type inference, cross-file go-to-definition, and reference counting |
+| `analyze_broken_file` | Syntax-error-tolerant parsing via `tree-sitter-python` (extracts classes, functions, imports, and syntax error locations mid-edit) |
+| `search_codebase_concept` | Cross-file search by class, function, route, decorator, base class, or text pattern |
+| `get_project_map` | Full file catalog, architecture summary, internal/external dependency breakdown, and missing internal imports |
+| `get_repo_map_compact` | Token-budgeted PageRank skeleton backed by the incremental SQLite symbol & call-graph index |
+| `explain_git_history` | Recent `git log` commits for a file or function paired with caller blast radius |
 
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `file_path` | string | yes | Path to the `.py` file |
-| `function_name` | string | yes | Name of the function or method |
-| `class_name` | string | no | Class name if the function is a method |
-| `scope_dir` | string | no | Subproject directory (e.g. 'claimcare_mirror') to focus search |
+### Refactoring, Error Handling & Testing
+| Tool | Purpose |
+|------|---------|
+| `find_code_reductions` | Detects duplicate 4-statement blocks, unused imports, unused private helpers, long functions, deep nesting, and repeated literals |
+| `add_error_handling` | Rewrites a function (without modifying disk) with `try/except`, `logger` setup, `CancelledError`/`HTTPException` guards, and configurable `error_style` |
+| `generate_unit_tests` | Scaffolds a `pytest` unit test from `trace_function_with_sample` output and mocked targets (does not write to disk) |
 
-### `explain_class`
+---
 
-Extracts structural facts about a Python class definition:
+## MCP Resources & Prompts
 
-- **Bases and decorators**: base classes, decorators (e.g. `@dataclass`, `@router`), and flags for `is_dataclass`, `is_pydantic`, `is_protocol`
-- **Class attributes**: field names, line numbers, type annotations, default values, `is_class_var`
-- **Methods**: all defined methods with signatures, parameters, annotations, and docstrings
-- **Dependency injection**: extracted `__init__` parameters revealing injected repositories/services
-- **Instantiations / callers**: all places across the project or scope where this class is instantiated or referenced
-- **Exact source**: full class source definition
+- **Resources**:
+  - `codeanalyser://project-map` — Compact PageRank skeleton of the project
+  - `codeanalyser://file/{file_path}` — Structured JSON summary of a Python file
+- **Prompt**:
+  - `explain_simply` — Guides the host LLM to explain a function or file in beginner-friendly, non-technical language with sample data and full sub-function flow.
 
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `file_path` | string | yes | Path to the `.py` file containing the class |
-| `class_name` | string | yes | Name of the class to analyze |
-| `scope_dir` | string | no | Subproject directory (e.g. 'claimcare_mirror') to focus search |
+---
 
-### `analyze_file`
+## Configuration & Transports
 
-Extracts a structured summary of an entire file:
+### Environment Variables
+- `CODEANALYSER_ROOT` — Primary project root (default: current working directory).
+- `CODEANALYSER_ALLOWED_ROOTS` — Additional allowed roots (`;`, `:`, or `,`-separated) when passing `project_root` overrides.
+- `CODEANALYSER_LOG_LEVEL` — `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` (default: `INFO`, logs to `stderr`).
+- `CODEANALYSER_TRANSPORT` — `stdio` (default) or `streamable-http`.
 
-- **Imports**: all import statements with modules and names
-- **Constants & globals**: module-level constants, inferred kinds (`dict`, `set`, `str`, etc.), value previews, and mutable cache flags
-- **Classes**: all classes with their methods, bases, decorators, docstrings
-- **Functions**: all top-level functions with signatures
-- **Classification**: rule-based file type detection (`fastapi_router`, `fastapi_app`, `service`, `repository`, `mcp_tool`, `script`, `model`, `schema`, `dataclass_model`, `test`, `config`, `utility`, `main`, `unknown`) with concrete evidence
-- **Module docstring**
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `file_path` | string | yes | Path to the `.py` file |
-| `scope_dir` | string | no | Subproject directory (e.g. 'claimcare_mirror') to focus search |
-
-### `explain_symbol`
-
-Determines where a symbol comes from in a file:
-
-- **Kind**: import, function, class, variable, parameter, or not_found
-- **Source module**: if imported, where it comes from (e.g. `fastapi` or internal project path)
-- **External vs local**: whether it's from an external 3rd-party library or defined inside the project
-- **Usage sites**: every line number where the symbol is referenced
-- **Definition summary**: for locally defined symbols, a one-line description; for internal imports, notes whether the module is found or missing from mirror
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `file_path` | string | yes | Path to the `.py` file |
-| `symbol_name` | string | yes | The name to look up |
-| `scope_dir` | string | no | Subproject directory (e.g. 'claimcare_mirror') |
-
-### `get_execution_flow`
-
-Heuristically traces a call chain across files in the project:
-
-- **Steps**: ordered list showing the file, function, line, and call target at each hop
-- **Higher-order unwrap**: automatically unwraps `asyncio.to_thread(...)` and `run_in_executor(...)` to follow the underlying worker function
-- **Variable type inference**: tracks local instance instantiations (`service = SnomedService(...)`) to follow method calls to their classes
-- **Unresolved calls**: external library calls and missing mirror imports listed separately
-- **Note**: caveats about the heuristic nature of the trace
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `file_path` | string | yes | Path to the entry function's file |
-| `function_name` | string | yes | Function to start tracing from |
-| `class_name` | string | no | Class name if the entry function is a method |
-| `scope_dir` | string | no | Subproject directory (e.g. 'claimcare_mirror') |
-
-### `get_project_map`
-
-Generates an architectural map of an entire project or subproject (e.g. `claimcare_mirror`):
-
-- **File catalog**: every `.py` file, line counts, class/function counts, classifications
-- **Architecture summary**: count of components (`service`, `repository`, `mcp_tool`, `script`, etc.)
-- **Dependency graph**: internal modules vs external 3rd-party package imports
-- **Missing internal imports**: detects internal module imports referencing code not yet present on disk (crucial for partial mirrors and porting)
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `directory` | string | no | Directory to map relative to project root (default: '.') |
-| `scope_dir` | string | no | Subproject directory (e.g. 'claimcare_mirror') |
-
-### `add_error_handling`
-
-Takes a Python function and returns a rewritten version with proper try/except,
-logging, and error handling. Does NOT modify the file — returns the transformed
-source for the developer to review.
-
-- **Wrapped source**: the function with `try/except`, `logger.info()` at entry with arguments,
-  reachable `logger.info()` on success, and `logger.exception()` on error
-- **Exception guarding**: automatically guards `asyncio.CancelledError` and `HTTPException` so task cancellation and HTTP responses are not swallowed
-- **Error styles**: supports `'auto'`, `'reraise'`, `'return_none'`, `'result_model'`, and `'error_dict'`
-- **Logger import**: lines to add at the top of the file if no logger exists
-- **Notes**: transformation guidance
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `file_path` | string | yes | Path to the .py file |
-| `function_name` | string | yes | Function to wrap |
-| `class_name` | string | no | Class name if the function is a method |
-| `error_style` | string | no | 'auto', 'reraise', 'return_none', 'result_model', or 'error_dict' |
-| `scope_dir` | string | no | Subproject directory (e.g. 'claimcare_mirror') |
-
-## Setup with Devin CLI
-
-The server config is in `.devin/mcp_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "codeanalyser": {
-      "command": "uv",
-      "args": ["run", "codeanalyser-mcp"],
-      "env": { "CODEANALYSER_ROOT": "." }
-    }
-  }
-}
-```
-
-Devin CLI auto-discovers this config. Tools appear as
-`mcp__codeanalyser__<tool_name>` (e.g. `mcp__codeanalyser__explain_function`).
-
-To set the project root (which files the analyzer is allowed to read and where
-it searches for callers), set `CODEANALYSER_ROOT` in the env section. It
-defaults to the current working directory.
-
-To control log verbosity, set `CODEANALYSER_LOG_LEVEL` (DEBUG, INFO, WARNING,
-ERROR, CRITICAL; default INFO). Logs go to stderr so they don't interfere with
-the stdio MCP protocol.
-
-## Development
-
+### Running the Server
 ```bash
-uv sync --all-groups        # install deps including pytest
-uv run pytest -v            # run full test suite (63 tests passing)
-uv run codeanalyser-mcp     # start the server (stdio)
+uv sync --all-groups                 # install dependencies including pytest
+uv run pytest -v                     # run full test suite
+uv run codeanalyser-mcp              # stdio transport (default)
+uv run codeanalyser-mcp --transport streamable-http --host 127.0.0.1 --port 8000
 ```
 
-## Project structure
+---
+
+## Project Structure
 
 ```
 src/server/
-  __init__.py               # create_server() + main() entry point
-  analyzer.py               # ast-based fact extraction (the core)
-  models.py                 # pydantic schemas for structured output
+  __init__.py                        # create_server(), MCP resources/prompts, main()
+  analyzer.py                        # core AST analyzer, caching, data flow, line explain
+  models.py                          # Pydantic schemas for all 20 tools
+  analyzers/
+    sqlite_index.py                  # incremental temp-dir SQLite symbol & call-graph index
+    semantic_resolver.py             # Jedi type inference & go-to-definition
+    ts_fallback.py                   # tree-sitter-python fault-tolerant parser
+    repo_map.py                      # PageRank token-budgeted repo map
+    diagram_generator.py             # Mermaid flowchart & sequence diagram generator
+    endpoint_analyzer.py             # FastAPI route & Depends() tracer
+    search_analyzer.py               # cross-file symbol/route/pattern search
+    git_analyzer.py                  # git history & caller blast radius
+    test_generator.py                # pytest scaffold generator
   common/
-    __init__.py             # re-exports logger + security
-    logger.py               # global logger setup (stderr, env-configurable level)
-    security.py             # path sandboxing (project root enforcement)
-  mcp_tools/
-    __init__.py             # re-exports all register() functions
-    explain_function.py     # explain_function tool
-    explain_class.py        # explain_class tool
-    analyze_file.py         # analyze_file tool
-    explain_symbol.py       # explain_symbol tool
-    get_execution_flow.py   # get_execution_flow tool
-    get_project_map.py      # get_project_map tool
-    add_error_handling.py   # add_error_handling tool
+    logger.py                        # stderr logger setup
+    security.py                      # path sandboxing & multi-root validation
+  mcp_tools/                         # 20 MCP tool registrations
 tests/
-  fixtures/                 # sample Python files for testing
-  test_analyzer.py          # tests for explain_function
-  test_tools.py             # tests for analyze_file, explain_symbol, get_execution_flow
-  test_error_handling.py    # tests for add_error_handling
-  test_new_tools.py         # tests for explain_class, get_project_map, and claimcare_mirror integration
-.devin/
-  mcp_config.json           # Devin CLI MCP server config
+  fixtures/                          # sample Python fixtures
+  test_analyzer.py                   # explain_function tests
+  test_tools.py                      # analyze_file, explain_symbol, get_execution_flow tests
+  test_error_handling.py             # add_error_handling tests
+  test_new_tools.py                  # explain_class, get_project_map, constants/error-style tests
+  test_mcp_e2e.py                    # live MCP stdio E2E test for all 20 tools, resources & prompt
+.github/workflows/ci.yml             # GitHub Actions pytest workflow
 ```

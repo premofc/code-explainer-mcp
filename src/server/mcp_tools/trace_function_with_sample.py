@@ -31,7 +31,7 @@ import json
 import sys
 import types
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 payload = json.loads(sys.stdin.read())
 file_path = Path(payload["file_path"])
@@ -59,15 +59,25 @@ def _configure_mock_module(module_name, module_mock):
         prefix = module_name + "."
         if not target_path.startswith(prefix) or not isinstance(behavior, dict):
             continue
-        target = module_mock
-        for part in target_path[len(prefix):].split("."):
-            target = getattr(target, part)
+        path_parts = target_path[len(prefix):].split(".")
+        target_parent = module_mock
+        for part in path_parts[:-1]:
+            target_parent = getattr(target_parent, part)
+        mock_class = AsyncMock if behavior.get("async", False) else MagicMock
+        target = mock_class()
         if "return_value" in behavior:
             target.return_value = behavior["return_value"]
             if target_path not in configured_mock_targets:
                 configured_mock_targets.append(target_path)
                 mock_behavior_summaries.append(
                     f"{target_path} returns {repr(behavior['return_value'])[:120]}"
+                )
+        elif "return_values" in behavior:
+            target.side_effect = behavior["return_values"]
+            if target_path not in configured_mock_targets:
+                configured_mock_targets.append(target_path)
+                mock_behavior_summaries.append(
+                    f"{target_path} returns the configured sequence {repr(behavior['return_values'])[:120]}"
                 )
         elif "raise" in behavior:
             spec = behavior["raise"]
@@ -85,6 +95,7 @@ def _configure_mock_module(module_name, module_mock):
                 mock_behavior_summaries.append(
                     f"{target_path} raises {spec['type']}: {spec.get('message', 'mocked failure')}"
                 )
+        setattr(target_parent, path_parts[-1], target)
 
 # Pre-mock requested modules
 for mod_name in mock_modules:
@@ -382,14 +393,26 @@ def _validate_mock_behaviors(behaviors: dict[str, dict[str, Any]]) -> AnalyzerEr
                 error="invalid_mock_config",
                 message=f"Invalid mock target {target!r}; use a dotted Python name such as 'billing.client.charge'.",
             )
-        if not isinstance(behavior, dict) or len(behavior) != 1:
+        if not isinstance(behavior, dict):
             return AnalyzerError(
                 error="invalid_mock_config",
-                message=f"Mock behavior for {target!r} must contain exactly one of 'return_value' or 'raise'.",
+                message=f"Mock behavior for {target!r} must be a JSON object.",
             )
-        if "return_value" in behavior:
+        action_keys = set(behavior) & {"return_value", "return_values", "raise"}
+        if len(action_keys) != 1 or set(behavior) - action_keys - {"async"}:
+            return AnalyzerError(
+                error="invalid_mock_config",
+                message=f"Mock behavior for {target!r} must contain exactly one of 'return_value', 'return_values', or 'raise', with optional 'async': true.",
+            )
+        if "async" in behavior and not isinstance(behavior["async"], bool):
+            return AnalyzerError(error="invalid_mock_config", message=f"The 'async' option for {target!r} must be true or false.")
+        if "return_value" in action_keys:
             continue
-        if "raise" not in behavior or not isinstance(behavior["raise"], dict):
+        if "return_values" in action_keys:
+            if not isinstance(behavior["return_values"], list) or not behavior["return_values"]:
+                return AnalyzerError(error="invalid_mock_config", message=f"'return_values' for {target!r} must be a non-empty list.")
+            continue
+        if "raise" not in action_keys or not isinstance(behavior["raise"], dict):
             return AnalyzerError(
                 error="invalid_mock_config",
                 message=f"Mock behavior for {target!r} must contain 'return_value' or a 'raise' object.",

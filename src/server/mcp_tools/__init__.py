@@ -9,6 +9,7 @@ from .analyze_broken_file import register as register_analyze_broken_file
 from .analyze_data_flow import register as register_analyze_data_flow
 from .analyze_file import register as register_analyze_file
 from .explain_api_endpoint import register as register_explain_api_endpoint
+from .explain_code_change import register as register_explain_code_change
 from .explain_class import register as register_explain_class
 from .explain_function import register as register_explain_function
 from .explain_git_history import register as register_explain_git_history
@@ -32,6 +33,7 @@ __all__ = [
     "register_analyze_data_flow",
     "register_analyze_file",
     "register_explain_api_endpoint",
+    "register_explain_code_change",
     "register_explain_class",
     "register_explain_function",
     "register_explain_git_history",

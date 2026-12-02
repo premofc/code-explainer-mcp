@@ -225,6 +225,29 @@ class AnalyzerError(BaseModel):
     detail: str | None = None
 
 
+class ChangedFileSummary(BaseModel):
+    """A file-level, diff-derived summary that a host LLM can turn into a lesson."""
+
+    path: str
+    change_kind: Literal["added", "modified", "deleted", "renamed", "unknown"] = "unknown"
+    added_lines: int = 0
+    removed_lines: int = 0
+    excerpts: list[str] = Field(default_factory=list)
+
+
+class CodeChangeBrief(BaseModel):
+    """Evidence for teaching an LLM-written code change without claiming unverified facts."""
+
+    problem_statement: str
+    files: list[ChangedFileSummary] = Field(default_factory=list)
+    total_added_lines: int = 0
+    total_removed_lines: int = 0
+    checks_reported_by_caller: list[str] = Field(default_factory=list)
+    verification_note: str = "Checks are caller-reported; this tool does not run or verify them."
+    teaching_cycle: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------------------
 # analyze_file
 # ---------------------------------------------------------------------------

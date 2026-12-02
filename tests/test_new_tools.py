@@ -30,7 +30,9 @@ from server.models import (
     SymbolInfo,
 )
 from server.mcp_tools.add_error_handling import _add_error_handling
+from server.mcp_tools.explain_code_change import build_code_change_brief
 from server.mcp_tools.walkthrough_function import build_walkthrough
+from server import _is_loopback_host
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -106,6 +108,58 @@ def test_beginner_walkthrough_attributes_changes_to_cause_and_keeps_loop_iterati
     assert "Adds one item" in helper_purposes["append"]
     assert "Removes whitespace" in helper_purposes["strip"]
     assert "Combines text items" in helper_purposes["join"]
+
+
+def test_explain_code_change_extracts_file_deltas_and_does_not_claim_verification():
+    diff = (
+        "diff --git a/src/formatter.py b/src/formatter.py\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/src/formatter.py\n"
+        "+++ b/src/formatter.py\n"
+        "@@ -1,2 +1,3 @@\n"
+        "+def clean_name(value):\n"
+        "+    return value.strip()\n"
+        "-def clean_name(value): return value\n"
+        "diff --git a/tests/test_formatter.py b/tests/test_formatter.py\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/tests/test_formatter.py\n"
+        "@@ -0,0 +1,2 @@\n"
+        "+def test_clean_name():\n"
+        "+    assert clean_name(' Bob ') == 'Bob'\n"
+    )
+    result = build_code_change_brief(
+        "Names should be trimmed before formatting.",
+        diff,
+        ["pytest passed (66 tests)"],
+    )
+
+    assert not isinstance(result, AnalyzerError)
+    assert [(f.path, f.change_kind, f.added_lines, f.removed_lines) for f in result.files] == [
+        ("src/formatter.py", "modified", 2, 1),
+        ("tests/test_formatter.py", "added", 2, 0),
+    ]
+    assert result.total_added_lines == 4
+    assert result.total_removed_lines == 1
+    assert result.checks_reported_by_caller == ["pytest passed (66 tests)"]
+    assert "does not run or verify" in result.verification_note
+    assert any("Cause and result" in item for item in result.teaching_cycle)
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "::1", "[::1]"])
+def test_http_host_guard_accepts_loopback(host):
+    assert _is_loopback_host(host)
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.0.2.10", "example.com", ""])
+def test_http_host_guard_rejects_non_loopback(host):
+    assert not _is_loopback_host(host)
+
+
+def test_explain_code_change_rejects_invalid_check_container():
+    result = build_code_change_brief("Explain this change", "", "pytest passed")
+    assert isinstance(result, AnalyzerError)
+    assert result.error == "read_error"
 
 
 def test_explain_class_dataclass_and_init(tmp_path):

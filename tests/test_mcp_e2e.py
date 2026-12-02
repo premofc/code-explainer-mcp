@@ -142,6 +142,7 @@ def test_mcp_stdio_end_to_end_all_tools(tmp_path: Path):
                 expected = {
                     "explain_function",
                     "explain_class",
+                    "explain_code_change",
                     "analyze_file",
                     "explain_symbol",
                     "get_execution_flow",
@@ -337,6 +338,37 @@ def test_mcp_stdio_end_to_end_all_tools(tmp_path: Path):
                 assert any("approved" in behavior for behavior in d10c["mock_behavior_summaries"])
                 assert any("test values" in note for note in d10c["mocking_notes"])
 
+                async_file = tmp_path / "async_payment.py"
+                async_file.write_text(
+                    "from learning_gateway import gateway\n\n"
+                    "async def charge_twice(amount: int) -> list[str]:\n"
+                    "    first = await gateway.charge(amount)\n"
+                    "    second = await gateway.charge(amount + 1)\n"
+                    "    return [first, second]\n",
+                    encoding="utf-8",
+                )
+                r10k = await session.call_tool(
+                    "trace_function_with_sample",
+                    {
+                        "file_path": "async_payment.py",
+                        "function_name": "charge_twice",
+                        "sample_args": [42],
+                        "mock_behaviors": {
+                            "learning_gateway.gateway.charge": {
+                                "async": True,
+                                "return_values": ["receipt-A", "receipt-B"],
+                            },
+                        },
+                        "project_root": str(tmp_path),
+                    },
+                )
+                d10k = _parse_tool_result(r10k)
+                assert d10k["exception"] is None
+                assert "receipt-A" in d10k["return_value_preview"]
+                assert "receipt-B" in d10k["return_value_preview"]
+                assert any("configured sequence" in item for item in d10k["mock_behavior_summaries"])
+                assert len([call for call in d10k["mocked_calls"] if "gateway.charge" in call]) == 2
+
                 r10f = await session.call_tool(
                     "walkthrough_function",
                     {
@@ -448,6 +480,24 @@ def test_mcp_stdio_end_to_end_all_tools(tmp_path: Path):
                 d10e = _parse_tool_result(r10e)
                 assert d10e["error"] == "execution_error"
                 assert "missing_transitive_dependency" in d10e["detail"]
+
+                r10j = await session.call_tool(
+                    "explain_code_change",
+                    {
+                        "problem_statement": "Trim whitespace from submitted names.",
+                        "diff": (
+                            "diff --git a/src/names.py b/src/names.py\n"
+                            "--- a/src/names.py\n+++ b/src/names.py\n"
+                            "@@ -1 +1 @@\n-def clean(value): return value\n+def clean(value): return value.strip()\n"
+                        ),
+                        "checks_reported": ["pytest passed"],
+                    },
+                )
+                d10j = _parse_tool_result(r10j)
+                assert d10j["files"][0]["path"] == "src/names.py"
+                assert d10j["files"][0]["added_lines"] == 1
+                assert d10j["files"][0]["removed_lines"] == 1
+                assert "does not run or verify" in d10j["verification_note"]
 
                 # 11. find_code_reductions on src/server
                 r11 = await session.call_tool(

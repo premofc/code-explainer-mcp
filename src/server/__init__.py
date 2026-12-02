@@ -11,6 +11,7 @@ receives the structured facts and produces the plain-English explanation.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import os
 
 from mcp.server.mcpserver import MCPServer
@@ -24,6 +25,7 @@ from .mcp_tools import (
     register_analyze_data_flow,
     register_analyze_file,
     register_explain_api_endpoint,
+    register_explain_code_change,
     register_explain_class,
     register_explain_function,
     register_explain_git_history,
@@ -41,6 +43,19 @@ from .mcp_tools import (
     register_trace_function_with_sample,
     register_walkthrough_function,
 )
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Return whether an HTTP bind host can only accept local connections."""
+    normalized = host.strip().lower()
+    if normalized == "localhost":
+        return True
+    if normalized.startswith("[") and normalized.endswith("]"):
+        normalized = normalized[1:-1]
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
 
 
 def create_server() -> MCPServer:
@@ -65,6 +80,7 @@ def create_server() -> MCPServer:
     register_walkthrough_function(server)
     register_generate_flow_diagram(server)
     register_explain_api_endpoint(server)
+    register_explain_code_change(server)
     register_search_codebase_concept(server)
     register_explain_git_history(server)
     register_generate_unit_tests(server)
@@ -136,7 +152,7 @@ def create_server() -> MCPServer:
             "Use this teaching cycle in the final explanation:\n"
             "1. Goal: restate the problem in everyday language.\n"
             "2. Plan: explain the approach and why it fits the problem.\n"
-            "3. Changes: list each changed file and explain the important code in small steps. Use `explain_line`, `explain_symbol`, `walkthrough_function`, or `explain_class` for grounded details.\n"
+            "3. Changes: call `explain_code_change` with the actual unified diff and observed checks. Explain each changed file and important code in small steps. Use `explain_line`, `explain_symbol`, `walkthrough_function`, or `explain_class` for grounded details.\n"
             "4. Cause and result: connect the old behavior or failure to the change and show how the new behavior addresses it.\n"
             "5. Verification: name each check actually run and its result; say when behavior was not checked.\n"
             "6. SDLC: identify the work as planning, design, implementation, verification, or maintenance, and state what naturally comes next.\n"
@@ -161,7 +177,7 @@ def create_server() -> MCPServer:
             "Never claim tests passed unless they ran. Never claim a behavior was verified if it was not. For untrusted code, do not request a sample execution trace."
         )
 
-    logger.info("All 21 tools, 3 resources, and 2 teaching prompts registered")
+    logger.info("All 22 tools, 3 resources, and 2 teaching prompts registered")
     return server
 
 
@@ -177,6 +193,12 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1", help="Host for HTTP transport (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000, help="Port for HTTP transport (default: 8000)")
     args, _ = parser.parse_known_args()
+
+    if args.transport == "streamable-http" and not _is_loopback_host(args.host):
+        parser.error(
+            "streamable-http is unauthenticated and may bind only to a loopback address; "
+            "use an authenticated gateway for remote access."
+        )
 
     logger = setup_logger()
     logger.info("Starting codeanalyser MCP server (transport=%s)", args.transport)
@@ -205,6 +227,7 @@ __all__ = [
     "register_analyze_data_flow",
     "register_analyze_file",
     "register_explain_api_endpoint",
+    "register_explain_code_change",
     "register_explain_class",
     "register_explain_function",
     "register_explain_git_history",

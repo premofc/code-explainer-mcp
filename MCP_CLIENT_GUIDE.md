@@ -11,11 +11,13 @@ This server supplies analysis facts. The connected LLM turns those facts into a 
 - Translate types and methods into plain language. Treat unresolved call paths as uncertain, and distinguish static analysis from runtime observations.
 - A sample trace executes project code. `walkthrough_function` defaults to `run_sample=false`; only set it to true for code the user trusts. A subprocess timeout does not make untrusted code safe.
 - Mock modules are simulations. Explain which modules were substituted, whether the target imported them, the recorded arguments, any configured mock result, and whether the configured mock was actually called. State that a mocked run does not verify a real API or service.
-- Use `mock_behaviors` to supply deterministic JSON return values or a controlled exception for a dotted target; its top-level module is mocked automatically. For example, `{"billing.client.charge": {"return_value": {"status": "approved", "receipt_id": "R-42"}}}`. Explain that this is a test response chosen for the walkthrough, not a real service response.
+- Use `mock_behaviors` to supply deterministic JSON return values, a sequence, or a controlled exception for a dotted target; its top-level module is mocked automatically. For example, `{"billing.client.charge": {"return_values": [{"status": "approved"}, {"status": "declined"}]}}`. Add `"async": true` for an awaited dependency. Explain that these are simulated responses chosen for the walkthrough, not real service behavior.
 
 ## Teach code written or changed by the LLM
 
 After implementing a requested change, inspect the actual diff and the checks actually run. Use the `teach_code_change` prompt when available, then explain:
+
+Call `explain_code_change` with the actual unified diff and checks you observed. Its file counts and excerpts come from the supplied diff; checks are caller-reported and are not verified by the tool. Read the changed source and test output before explaining what problem the change solved.
 
 1. **Goal and plan** — the user problem and chosen approach.
 2. **Implementation** — changed files and the important behavior in small steps.

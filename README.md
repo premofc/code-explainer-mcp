@@ -8,11 +8,11 @@ An MCP server that extracts **deterministic facts, semantic types, execution tra
 Your code → MCP (AST + Jedi + tree-sitter + SQLite + optional subprocess trace) → structured facts → LLM → plain-English explanation
 ```
 
-The MCP server does **not** call any LLM. It extracts deterministic facts, type/definition resolution, and optional sample traces, and exposes them via **21 MCP tools**, **3 MCP resources**, and **2 teaching prompts**. The `teach_code_change` prompt gives any compatible MCP host LLM a plan → implement → verify → explain learning cycle.
+The MCP server does **not** call any LLM. It extracts deterministic facts, type/definition resolution, and optional sample traces, and exposes them via **22 MCP tools**, **3 MCP resources**, and **2 teaching prompts**. The `teach_code_change` prompt and `explain_code_change` tool give any compatible MCP host LLM a plan → implement → verify → explain learning cycle.
 
 ---
 
-## Tools (21)
+## Tools (22)
 
 ### Core Code Understanding
 | Tool | Purpose |
@@ -28,7 +28,7 @@ The MCP server does **not** call any LLM. It extracts deterministic facts, type/
 | Tool | Purpose |
 |------|---------|
 | `analyze_data_flow` | Tracks every variable inside a function from initialization through mutations (`.append`, `.insert`, subscript writes) to `return` |
-| `trace_function_with_sample` | Runs trusted code in a subprocess with a 5s timeout; supports configured mock return values/errors and reports mock calls, while clearly marking simulated behavior |
+| `trace_function_with_sample` | Runs trusted Python code in a subprocess with a 5s timeout; supports sync/async mocks, sequential return values, and controlled errors, while clearly marking simulated behavior |
 | `get_execution_flow` | Heuristic cross-file call chain tracer (unwraps `asyncio.to_thread` / `run_in_executor` and tracks local variable types) |
 | `explain_api_endpoint` | Traces FastAPI/APIRouter endpoints, unwraps `Depends(...)` chains, and extracts params, response model, and status codes |
 | `generate_flow_diagram` | Generates deterministic Mermaid `flowchart TD` (branches/loops/returns) or `sequenceDiagram` (cross-file calls) |
@@ -50,6 +50,7 @@ The MCP server does **not** call any LLM. It extracts deterministic facts, type/
 | `find_code_reductions` | Detects duplicate 4-statement blocks, unused imports, unused private helpers, long functions, deep nesting, and repeated literals |
 | `add_error_handling` | Rewrites a function (without modifying disk) with `try/except`, `logger` setup, `CancelledError`/`HTTPException` guards, and configurable `error_style` |
 | `generate_unit_tests` | Scaffolds a `pytest` unit test from `trace_function_with_sample` output and mocked targets (does not write to disk) |
+| `explain_code_change` | Summarizes a supplied unified diff for a beginner lesson; separates reported checks from checks the tool actually verifies (none) |
 
 ---
 
@@ -64,6 +65,8 @@ The MCP server does **not** call any LLM. It extracts deterministic facts, type/
 - **Teaching resource**: `codeanalyser://teaching-guide` — Cross-client guidance for using these tools and explaining code changes accurately.
 
 For setup and client-independent usage guidance, see [MCP_CLIENT_GUIDE.md](MCP_CLIENT_GUIDE.md). MCP makes prompts, resources, and tools available to a connected client; the client or host LLM still decides whether to use them.
+
+This project currently analyzes Python. The host guidance is portable to any MCP-compatible LLM, but a client can ignore prompts/resources and behavior varies by model. See [LEARNER_PILOT.md](LEARNER_PILOT.md) for a repeatable way to measure whether explanations help beginners.
 
 ---
 
@@ -95,7 +98,7 @@ uv run codeanalyser-mcp              # stdio transport (default)
 uv run codeanalyser-mcp --transport streamable-http --host 127.0.0.1 --port 8000
 ```
 
-The HTTP transport does not provide authentication. Keep it on loopback or place it behind an authenticated gateway before allowing remote access. Sample tracing executes project code in a subprocess; it is not an OS security sandbox, so do not use it as a hosted service for untrusted repositories without adding process isolation.
+The HTTP transport does not provide authentication and is restricted to loopback bind addresses. Put an authenticated gateway in front of it for remote access. Sample tracing executes project code in a subprocess; it is not an OS security sandbox, so do not use it as a hosted service for untrusted repositories without adding process isolation.
 
 ---
 
